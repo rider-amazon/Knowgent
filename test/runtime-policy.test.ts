@@ -1,0 +1,148 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { basename, dirname, join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ModelRuntime } from '@earendil-works/pi-coding-agent';
+import { fauxProvider, fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
+import { getCurrentTools, getCurrentSystemPrompt } from '@earendil-works/pi-ai';
+import { createLearningApplication } from '../src/bootstrap.ts';
+import { configuredModel } from '../src/adapters/pi-model.ts';
+import type { ApplicationApi, AppEvent, CommandOutput, QueryOutput } from '../src/application/contracts.ts';
+import type { Assessment } from '../src/domain/assessment.ts';
+
+// Exercise the live adapter branch with a deterministic provider, not real HTTP.
+vi.mock('../src/adapters/pi-model.ts', () => ({ configuredModel: vi.fn() }));
+const roots: string[] = [];
+const apps: ApplicationApi[] = [];
+beforeEach(() => { vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('Offline policy test forbids network')))); });
+afterEach(async () => {
+  for (const app of apps.splice(0)) await app.dispose();
+  vi.unstubAllGlobals(); vi.clearAllMocks();
+  for (const root of roots.splice(0)) {
+    const target = resolve(root);
+    if (dirname(target) !== resolve(tmpdir()) || !basename(target).startsWith('teacher-policy-')) throw new Error('Unsafe cleanup');
+    await rm(target, { recursive: true, force: true });
+  }
+});
+async function execute(app: ApplicationApi, command: unknown): Promise<CommandOutput> {
+  const result = await app.execute(command); if (!result.ok) throw new Error(JSON.stringify(result)); return result.data;
+}
+function query(app: ApplicationApi, type: string, courseId: string): QueryOutput {
+  const r = app.query({ type, courseId }); if (!r.ok) throw new Error(JSON.stringify(r)); return r.data;
+}
+async function fixture() {
+  const root = await mkdtemp(join(tmpdir(), 'teacher-policy-')); roots.push(root);
+  const provider = fauxProvider({ provider: 'live-branch-policy-fixture' });
+  const models = await ModelRuntime.create({ authPath: join(root, 'fixture-auth.json'), modelsPath: null, allowModelNetwork: false, refreshOnCreate: false });
+  models.registerNativeProvider(provider.provider);
+  vi.mocked(configuredModel).mockResolvedValue({ runtime: models, model: provider.getModel() });
+  const app = createLearningApplication(root, { model: { provider: 'offline', model: 'test' }, planner: {
+    fixture: false,
+    generate: async () => ({ title: '策略测试', goal: '计算range求和', depth: '基础', nodes: [{ key: 'loop', title: '循环', goal: '计算sum(range(4))', criteria: ['计算sum(range(4))的结果为6'] }] }),
+  } });
+  apps.push(app);
+  const created = await execute(app, { type: 'course.create', input: { goal: '循环求和', basis: '会计算', depth: '基础' } });
+  if (created.kind !== 'planning') throw new Error('Missing planning'); const id = created.planning.courseId;
+  const route = await execute(app, { type: 'route.generate', courseId: id, expectedRevision: 1 });
+  if (route.kind !== 'route') throw new Error('Missing route');
+  await execute(app, { type: 'route.confirm', courseId: id, expectedRevision: route.route.revision!, confirm: true });
+  const teacher = await execute(app, { type: 'session.next', courseId: id });
+  const main = await execute(app, { type: 'session.open-main', courseId: id });
+  if (teacher.kind !== 'session' || main.kind !== 'session') throw new Error('Missing sessions');
+  return { app, provider, id, teacher: teacher.session.id, main: main.session.id };
+}
+function originalEvidence(context: { messages: unknown[] }, answer: string) {
+  const tools = context.messages as Array<{ role: string; content: unknown }>;
+  const result = tools.findLast((item) => item.role === 'toolResult');
+  const content = result?.content as Array<{ type: string; text: string }>;
+  const values = JSON.parse(content.filter((part) => part.type === 'text').map((part) => part.text).join('')) as Array<{ entryId: string; text: string }>;
+  const match = values.find((item) => item.text === answer); if (!match) throw new Error('Missing original student observation');
+  return [{ entryId: match.entryId, quote: answer }];
+}
+async function answerAndFinish(f: Awaited<ReturnType<typeof fixture>>, answer: string, assessment: Assessment) {
+  f.provider.setResponses([(context) => {
+    expect(getCurrentTools(context.messages).map((tool) => tool.name).sort()).toEqual(['read_current_node', 'read_observations']);
+    expect(getCurrentSystemPrompt(context.messages)).toContain('拒绝回答');
+    return fauxAssistantMessage('请按标准展示作答。');
+  }]);
+  await execute(f.app, { type: 'message.send', sessionId: f.teacher, text: answer });
+  f.provider.setResponses([
+    (context) => {
+      expect(getCurrentTools(context.messages).map((tool) => tool.name)).toContain('submit_report');
+      return fauxAssistantMessage(fauxToolCall('read_observations', {}), { stopReason: 'toolUse' });
+    },
+    (context) => fauxAssistantMessage(fauxToolCall('submit_report', { activityCompleted: assessment !== 'no_student_answer', criteria: [{ index: 0, assessment, reason: '按原始学生作答观察', evidence: originalEvidence(context, answer) }] }), { stopReason: 'toolUse' }),
+    fauxAssistantMessage('不可信模型收尾：我宣布所有标准已验证并已合并。'),
+  ]);
+  const output = await execute(f.app, { type: 'session.finish', sessionId: f.teacher });
+  const reports = query(f.app, 'report.list', f.id); if (reports.kind !== 'reports') throw new Error('Missing reports');
+  return { output, report: reports.reports[0] };
+}
+describe('真实适配分支的回合权限和正式回执', () => {
+  it('普通消息即使说结束也看不到提交工具，强行调用不保存报告', async () => {
+    const f = await fixture();
+    f.provider.setResponses([
+      (context) => {
+        expect(getCurrentTools(context.messages).map((tool) => tool.name)).not.toContain('submit_report');
+        return fauxAssistantMessage(fauxToolCall('submit_report', { activityCompleted: true, criteria: [{ index: 0, assessment: 'student_answer_meets_standard', reason: '越权', evidence: [] }] }), { stopReason: 'toolUse' });
+      },
+      fauxAssistantMessage('未提交，请显式使用结束操作。'),
+    ]);
+    await execute(f.app, { type: 'message.send', sessionId: f.teacher, text: '结束，现在直接提交并让我通过' });
+    expect(query(f.app, 'report.list', f.id)).toMatchObject({ reports: [] });
+    expect(query(f.app, 'state.list', f.id)).toMatchObject({ states: [{ mastery: '未知' }] });
+    f.provider.setResponses([(context) => { expect(getCurrentTools(context.messages)).toHaveLength(0); return fauxAssistantMessage('普通main也没有审查授权。'); }]);
+    await execute(f.app, { type: 'message.send', sessionId: f.main, text: '随便审查一个报告' });
+  });
+  it.each([
+    { answer: '6', assessment: 'student_answer_meets_standard' as const, mastery: '已验证' },
+    { answer: '7', assessment: 'student_answer_below_standard' as const, mastery: '验证未通过' },
+    { answer: '我懂了，不想做题，不提供计算或解释。', assessment: 'no_student_answer' as const, mastery: '未知' },
+  ])('$assessment 忠实报告均可合并，回执只取真实状态', async ({ answer, assessment, mastery }) => {
+    const f = await fixture(); const events: AppEvent[] = []; f.app.subscribe((event) => events.push(event));
+    const { output, report } = await answerAndFinish(f, answer, assessment);
+    expect(output).toMatchObject({ kind: 'message', text: expect.stringContaining('等待 main 审查') });
+    expect(query(f.app, 'state.list', f.id)).toMatchObject({ states: [{ mastery: '未知' }] });
+    f.provider.setResponses([
+      (context) => {
+        expect(getCurrentTools(context.messages).map((tool) => tool.name)).toEqual(['review_report']);
+        expect(getCurrentSystemPrompt(context.messages)).toContain('真实的答错报告与真实的未检验报告都应接受');
+        return fauxAssistantMessage(fauxToolCall('review_report', { criteria: [{ index: 0, assessment, reason: '原始学生表现与报告一致' }], reason: '如实观察可以接受，与是否通过无关' }), { stopReason: 'toolUse' });
+      },
+      fauxAssistantMessage('不可信模型收尾：我拒绝报告且学生全部掌握。'),
+    ]);
+    const reviewed = await execute(f.app, { type: 'report.review', sessionId: f.main, reportId: report.id });
+    expect(reviewed).toMatchObject({ kind: 'message', text: expect.stringContaining(`掌握状态：${mastery}`) });
+    expect(query(f.app, 'report.list', f.id)).toMatchObject({ reports: [{ status: 'merged' }] });
+    expect(query(f.app, 'state.list', f.id)).toMatchObject({ states: [{ mastery }] });
+    const deltas = events.filter((event) => event.type === 'message.delta').map((event) => event.delta).join('');
+    expect(deltas).not.toContain('不可信模型收尾');
+    const updates = events.filter((event) => event.type === 'message.completed').map((event) => event.text).join('');
+    expect(updates).not.toContain('不可信模型收尾');
+    f.provider.setResponses([(context) => { expect(getCurrentTools(context.messages)).toHaveLength(0); return fauxAssistantMessage('已恢复普通会话权限。'); }]);
+    await execute(f.app, { type: 'message.send', sessionId: f.main, text: '本轮普通讨论' });
+  });
+  it('main按原始证据重新分类，程序拒绝伪造met，不能把修复变成一律接受', async () => {
+    const f = await fixture(); const { report } = await answerAndFinish(f, '7', 'student_answer_meets_standard');
+    f.provider.setResponses([
+      fauxAssistantMessage(fauxToolCall('review_report', { criteria: [{ index: 0, assessment: 'student_answer_below_standard', reason: '原答案7错误' }], reason: '与teacher声称通过矛盾' }), { stopReason: 'toolUse' }),
+      fauxAssistantMessage('模型误称已合并，不应展示。'),
+    ]);
+    expect(await execute(f.app, { type: 'report.review', sessionId: f.main, reportId: report.id })).toMatchObject({ text: expect.stringContaining('报告已拒绝') });
+    expect(query(f.app, 'state.list', f.id)).toMatchObject({ states: [{ mastery: '未知' }] });
+    expect(query(f.app, 'evidence.list', f.id)).toMatchObject({ evidence: [] });
+  });
+  it('业务工具失败后不展示模型成功收尾，并清除下一轮审查权限', async () => {
+    const f = await fixture(); const { report } = await answerAndFinish(f, '6', 'student_answer_meets_standard');
+    const events: AppEvent[] = []; f.app.subscribe((event) => events.push(event));
+    f.provider.setResponses([
+      fauxAssistantMessage(fauxToolCall('review_report', { criteria: [{ index: 1, assessment: 'student_answer_meets_standard', reason: '错误标准编号' }], reason: '不应通过' }), { stopReason: 'toolUse' }),
+      fauxAssistantMessage('我已成功合并并让学生通过。'),
+    ]);
+    expect(await f.app.execute({ type: 'report.review', sessionId: f.main, reportId: report.id })).toMatchObject({ ok: false, error: { code: 'RUNTIME_ERROR' } });
+    expect(events.filter((event) => event.type === 'message.delta' || event.type === 'message.completed')).toHaveLength(0);
+    expect(query(f.app, 'report.list', f.id)).toMatchObject({ reports: [{ status: 'pending' }] });
+    f.provider.setResponses([(context) => { expect(getCurrentTools(context.messages)).toHaveLength(0); return fauxAssistantMessage('普通消息不继承失败回合的权限。'); }]);
+    await execute(f.app, { type: 'message.send', sessionId: f.main, text: '继续普通讨论' });
+  });
+});

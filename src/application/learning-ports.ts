@@ -1,0 +1,48 @@
+import type { ConversationMessage, CourseReader, RuntimeSessionSpec, SessionView } from './contracts.ts';
+import type { EvidenceRecord, ReportPayload, ReportReviewContext, StateChange, TeachingReport } from '../domain/reports.ts';
+import type { NodeStateView } from '../domain/types.ts';
+
+export interface RuntimeReference { sessionId: string; file: string }
+export interface StoredSession {
+  view: SessionView;
+  spec: RuntimeSessionSpec;
+  reference?: RuntimeReference;
+  stateRevision?: number;
+}
+export interface ApplicationPersistence {
+  sessions(): StoredSession[];
+  saveSession(session: StoredSession): void;
+  conversation(sessionId: string): ConversationMessage[];
+  appendMessage(sessionId: string, message: ConversationMessage): void;
+  saveSessionSnapshot?(record: StoredSession, messages: ConversationMessage[]): void;
+}
+export interface LearningStore extends ApplicationPersistence, CourseReader {
+  transaction<T>(fn: () => T): T;
+  setState(courseId: string, state: NodeStateView): void;
+  reports(courseId: string): TeachingReport[];
+  report(id: string): TeachingReport | undefined;
+  saveReport(report: TeachingReport): void;
+  evidence(courseId: string): EvidenceRecord[];
+  addEvidence(evidence: EvidenceRecord): void;
+  changes(courseId: string): StateChange[];
+  addChange(change: StateChange): void;
+  close(): void;
+}
+export interface RuntimeBindings {
+  submitReport(payload: unknown): Promise<TeachingReport>;
+  reviewReport(reportId: string, decision: 'approve' | 'reject', reason: string): Promise<TeachingReport>;
+  readMainContext?(): { goal: string; depth: string; nodes: Array<{ title: string; progress: NodeStateView['progress']; mastery: NodeStateView['mastery'] }> };
+}
+export interface RuntimeOpenOptions { reference?: RuntimeReference; bindings?: RuntimeBindings; allowEmpty?: boolean; cloneFrom?: string }
+export type RuntimeSendOptions = { mode: 'finish' } | { mode: 'review'; context: ReportReviewContext };
+export interface OriginalMessage { role: 'user' | 'assistant' | 'other'; text: string }
+export interface LearningCoordinator {
+  register(session: StoredSession): void;
+  bindings(sessionId: string): RuntimeBindings;
+  reportForTeacher(sessionId: string): TeachingReport | undefined;
+  reviewContext(mainSessionId: string, reportId: string): Promise<ReportReviewContext>;
+  reports(courseId: string): TeachingReport[];
+  evidence(courseId: string): EvidenceRecord[];
+  changes(courseId: string): StateChange[];
+  close(): void;
+}

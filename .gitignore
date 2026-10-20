@@ -1,0 +1,29 @@
+node_modules/
+.npm-cache/
+.teacher-agent/
+coverage/
+
+# Local credentials and machine-specific configuration
+.env
+.env.*
+!.env.example
+auth.json
+*.pem
+*.key
+
+# Experiment runtime data, conversations and generated outputs
+artifacts/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.log
+/output/
+/.ppt-build/
+/.codex-finalizer/
+/.obsidian/
+
+# OS/editor temporary files
+.DS_Store
+Thumbs.db
+*.tmp
+*.tsbuildinfo
