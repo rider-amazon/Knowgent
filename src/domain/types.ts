@@ -14,6 +14,7 @@ export interface CourseView {
   goal: string;
   depth: string;
   fixture: boolean;
+  workspace?: string;
 }
 
 export interface RouteView {
@@ -33,4 +34,6 @@ export interface NodeStateView {
   progress: '未开始' | '学习中' | '已完成' | '诊断通过' | '用户跳过';
   mastery: '未知' | '自述理解' | '验证中' | '已验证' | '验证未通过';
   revision: number;
+  advanced?: boolean;
+  needsRevalidation?: boolean;
 }

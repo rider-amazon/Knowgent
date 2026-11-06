@@ -28,13 +28,17 @@ export class TeachingApplication implements ApplicationApi {
   private readonly activeRuntime = new Set<string>();
   private readonly cloning = new Set<string>();
   private readonly activeRuns = new Map<string, { requestId: string; runId: string }>();
+  private readonly retired = new Set<string>();
+  private readonly stoppedRuns=new Set<string>();
+  private readonly extraBindings?: (id:string) => Partial<import('./learning-ports.ts').RuntimeBindings>;
 
-  constructor(courses: CourseReader, runtime: SessionRuntime, options: { persistence?: ApplicationPersistence; learning?: LearningCoordinator; planning?: PlanningCoordinator } = {}) {
+  constructor(courses: CourseReader, runtime: SessionRuntime, options: { persistence?: ApplicationPersistence; learning?: LearningCoordinator; planning?: PlanningCoordinator; bindings?: (id:string)=>Partial<import('./learning-ports.ts').RuntimeBindings> } = {}) {
     this.courses = courses;
     this.runtime = runtime;
     this.persistence = options.persistence;
     this.learning = options.learning;
     this.planning = options.planning;
+    this.extraBindings=options.bindings;
     for (const record of this.persistence?.sessions() ?? []) {
       if (record.view.status === 'running') {
         record.view.status = 'open'; record.view.interrupted = true;
@@ -47,36 +51,43 @@ export class TeachingApplication implements ApplicationApi {
   }
 
   private saveSession(session: SessionView): void {
+    if(this.retired.has(session.id))return;
     const record = this.stored.get(session.id);
     if (record) this.persistence?.saveSession(record);
   }
 
   private addMessage(sessionId: string, message: ConversationMessage): void {
+    if(this.retired.has(sessionId)) throw new Error('Session retired');
     this.persistence?.appendMessage(sessionId, message);
     this.conversations.get(sessionId)!.push(message);
   }
 
   private runtimeOptions(id: string): RuntimeOpenOptions {
-    if (this.stored.get(id)?.view.role === 'side') return { reference: this.stored.get(id)?.reference, allowEmpty: false };
+    const extra=this.extraBindings?.(id) ?? {};
+    if (this.stored.get(id)?.view.role === 'side') return { reference: this.stored.get(id)?.reference, allowEmpty: false, readFile:extra.readFile };
     const bindings = this.learning?.bindings(id);
     return { reference: this.stored.get(id)?.reference, allowEmpty: (this.conversations.get(id)?.length ?? 0) === 0,
       ...(bindings ? { bindings: {
+        ...extra,
         readMainContext: () => {
           const view = this.sessions.get(id)!;
           if (view.role !== 'main') throw new ApplicationError('FORBIDDEN', '仅 main 可读取课程整体上下文。');
+          if(extra.readMainContext)return extra.readMainContext();
           const course = this.courses.course(view.courseId)!;
-          return { goal: course.goal, depth: course.depth, nodes: this.courses.route(view.courseId)!.nodes.map((node) => {
-            const state = this.courses.states(view.courseId).find((item) => item.nodeId === node.id)!;
-            return { title: node.title, progress: state.progress, mastery: state.mastery };
+          return { goal: course.goal, depth: course.depth, nodes: (this.courses.route(view.courseId)?.nodes ?? []).map((node) => {
+            const state = this.courses.states(view.courseId).find((item) => item.nodeId === node.id);
+            return { title: node.title, progress: state?.progress ?? '未开始', mastery: state?.mastery ?? '未知' };
           }) };
         },
         submitReport: async (payload: unknown) => {
+          if(this.retired.has(id))throw new Error('Session retired');
           const report = await bindings.submitReport(payload);
           const run = this.activeRuns.get(id);
           if (run) this.emit(run.requestId, id, { type: 'report.updated', runId: run.runId, report });
           return report;
         },
         reviewReport: async (reportId: string, decision: 'approve' | 'reject', reason: string) => {
+          if(this.retired.has(id))throw new Error('Session retired');
           const previous = this.learning!.reports(this.sessions.get(id)!.courseId).find((report) => report.id === reportId)?.status;
           const report = await bindings.reviewReport(reportId, decision, reason);
           const run = this.activeRuns.get(id);
@@ -180,9 +191,9 @@ export class TeachingApplication implements ApplicationApi {
     }
     if (input.type === 'session.open-main' || input.type === 'session.open-teacher') {
       const course = this.courses.course(input.courseId);
-      const route = this.courses.route(input.courseId);
+      const route = this.courses.route(input.courseId) ?? (course?.workspace && input.type==='session.open-main' ? {courseId:course.id,version:0,status:'draft' as const,nodes:[]} : undefined);
       if (!course || !route) return this.failure(requestId, 'NOT_FOUND', '课程或路线不存在。');
-      if (route.status !== 'frozen') return this.failure(requestId, 'ROUTE_NOT_FROZEN', '请先确认并冻结路线。');
+      if (route.status !== 'frozen' && !(input.type==='session.open-main' && course.workspace)) return this.failure(requestId, 'ROUTE_NOT_FROZEN', '请先确认并冻结路线。');
       const node = input.type === 'session.open-teacher' ? route.nodes.find((item) => item.id === input.nodeId) : undefined;
       if (input.type === 'session.open-teacher' && !node) return this.failure(requestId, 'NOT_FOUND', '当前路线中不存在该节点。');
       if (node) {
@@ -208,8 +219,8 @@ export class TeachingApplication implements ApplicationApi {
           return { title: item.title, progress: prerequisite.progress, mastery: prerequisite.mastery };
         }) } : {}),
         ...(session.role === 'main' && this.planning ? { routeOutline: route.nodes.map((item) => {
-          const current = this.courses.states(course.id).find((entry) => entry.nodeId === item.id)!;
-          return { title: item.title, progress: current.progress, mastery: current.mastery };
+          const current = this.courses.states(course.id).find((entry) => entry.nodeId === item.id);
+          return { title: item.title, progress: current?.progress ?? '未开始', mastery: current?.mastery ?? '未知' };
         }) } : {}),
       } };
       try {
@@ -232,6 +243,7 @@ export class TeachingApplication implements ApplicationApi {
     }
 
     const session = this.sessions.get(input.sessionId);
+    if(this.retired.has(input.sessionId)) return this.failure(requestId,'NOT_FOUND','会话已删除或正在清理。');
     if (!session) return this.failure(requestId, 'NOT_FOUND', '会话不存在。');
     if (this.cloning.has(session.id)) return this.failure(requestId, 'BUSY', '会话正在创建上下文快照，请稍后重试。');
     if (input.type === 'session.resume') {
@@ -284,6 +296,7 @@ export class TeachingApplication implements ApplicationApi {
     const messageText = input.type === 'session.finish' ? '用户请求结束本次节点教学并提交报告。'
       : input.type === 'report.review' ? '请按每项标准和原始学生证据独立复核 assessment。真实失败和未检验报告同样可以接受；是否合并由程序比较复核结果与报告决定。' : input.text;
     this.emit(requestId, session.id, { type: 'run.started', runId });
+    let partial='';
     try {
       await this.ensureRuntime(session);
       this.addMessage(session.id, { id: randomUUID(), runId, role: 'user', text: messageText });
@@ -291,10 +304,13 @@ export class TeachingApplication implements ApplicationApi {
       if (input.type === 'session.finish') sendOptions = { mode: 'finish' };
       if (input.type === 'report.review') sendOptions = { mode: 'review', context: await this.learning!.reviewContext(session.id, input.reportId) };
       const modelText = await this.runtime.send(session.id, messageText, (event) => {
+        if(this.retired.has(session.id)||this.stoppedRuns.has(runId)) return;
+        if(event.type==='text') partial+=event.delta;
         if (event.type === 'text' && !sendOptions) this.emit(requestId, session.id, { type: 'message.delta', runId, delta: event.delta });
         if (event.type === 'tool-start') this.emit(requestId, session.id, { type: 'tool.started', runId, toolCallId: event.toolCallId, toolName: event.toolName });
         if (event.type === 'tool-end') this.emit(requestId, session.id, { type: 'tool.completed', runId, toolCallId: event.toolCallId, toolName: event.toolName, isError: event.isError });
       }, sendOptions);
+      if(this.stoppedRuns.has(runId)||this.retired.has(session.id))throw new Error('Stopped or deleted run');
       let text = modelText;
       if (sendOptions) {
         const report = input.type === 'session.finish' ? this.learning!.reportForTeacher(session.id)
@@ -311,12 +327,13 @@ export class TeachingApplication implements ApplicationApi {
       this.emit(requestId, session.id, { type: 'run.completed', runId });
       return { ok: true, requestId, data: { kind: 'message', sessionId: session.id, runId, text } };
     } catch (error) {
+      if(partial && !this.retired.has(session.id))this.addMessage(session.id,{id:randomUUID(),runId,role:'assistant',text:partial,incomplete:true});
       session.status = 'open';
       this.saveSession(session);
       const message = '本轮运行失败；工具结果可能已持久化，请查询报告和学习状态后重试。';
       this.emit(requestId, session.id, { type: 'run.failed', runId, code: 'RUNTIME_ERROR', message });
       return error instanceof ApplicationError ? this.failure(requestId, error.code, error.message) : this.failure(requestId, 'RUNTIME_ERROR', message);
-    } finally { this.activeRuns.delete(session.id); }
+    } finally { this.activeRuns.delete(session.id);this.stoppedRuns.delete(runId); }
   }
 
   query(input: unknown): Result<QueryOutput> {
@@ -347,7 +364,7 @@ export class TeachingApplication implements ApplicationApi {
     }));
     try {
       await this.ensureRuntime(source);
-      const reference = await this.runtime.open(session.id, record.spec, { cloneFrom: sourceId, allowEmpty: false });
+      const reference = await this.runtime.open(session.id, record.spec, { cloneFrom: sourceId, allowEmpty: false, readFile:this.extraBindings?.(session.id).readFile });
       if (!reference) throw new Error('Side runtime requires a persistent snapshot');
       record.reference = reference;
       this.persistence.saveSessionSnapshot(record, messages);
@@ -411,4 +428,10 @@ export class TeachingApplication implements ApplicationApi {
     })();
     return this.disposal;
   }
+  async stop(id:string):Promise<void> {const active=this.activeRuns.get(id);if(active)this.stoppedRuns.add(active.runId);await this.runtime.stop?.(id); }
+  retire(ids:string[]):void { for(const id of ids){this.retired.add(id);this.runtime.retire?.(id);} }
+  async forget(ids:string[]):Promise<void> {
+    for(const id of ids){await this.runtime.close(id);this.sessions.delete(id);this.stored.delete(id);this.conversations.delete(id);this.activeRuntime.delete(id);}
+  }
+  async releaseRuntime(id:string):Promise<void> { await this.runtime.close(id);this.activeRuntime.delete(id); }
 }

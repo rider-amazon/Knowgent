@@ -14,7 +14,7 @@ export class ReportCoordinator implements LearningCoordinator {
   }
   private session(id: string): StoredSession {
     const record = this.store.sessions().find((item) => item.view.id === id);
-    if (!record) throw new Error('Unknown teaching session');
+    if (!record || this.store.isSessionBlocked?.(id,record.view.courseId)) throw new Error('Unknown or deleting teaching session');
     return record;
   }
   register(record: StoredSession): void {
@@ -69,7 +69,7 @@ export class ReportCoordinator implements LearningCoordinator {
     const payload = structuredClone(input);
     const route = this.store.route(session.view.courseId);
     const node = route?.nodes.find((item) => item.id === session.view.nodeId);
-    if (!node || route?.version !== session.view.routeVersion) throw new Error('Teaching route changed');
+    if (!node || route?.version !== session.view.routeVersion) throw new ApplicationError('CONFLICT','教学基于旧路线，不能向新路线提交报告；请保留历史并创建当前版本teacher。');
     const indexes = payload.criteria.map((item) => item.index).sort((a, b) => a - b);
     if (indexes.length !== node.criteria.length || indexes.some((value, i) => value !== i)) throw new Error('Criteria coverage mismatch');
     await this.verifyEvidence(sessionId, payload);
@@ -86,7 +86,7 @@ export class ReportCoordinator implements LearningCoordinator {
     const main = this.session(mainId);
     const report = this.store.report(reportId);
     if (main.view.role !== 'main' || !report || main.view.courseId !== report.courseId) throw new Error('Review scope denied');
-    const node = this.store.route(report.courseId)?.nodes.find((item) => item.id === report.nodeId);
+    const node = (this.store.routeAtVersion?.(report.courseId,report.routeVersion) ?? this.store.route(report.courseId))?.nodes.find((item) => item.id === report.nodeId);
     if (!node) throw new Error('Report node missing');
     return { report, criteria: node.criteria, evidence: await this.verifyEvidence(report.teacherId, report.payload) };
   }

@@ -49,5 +49,6 @@ export function stateFromReport(before: NodeStateView, payload: ReportPayload): 
     mastery: payload.criteria.every((item) => item.outcome === 'met') ? '已验证'
       : payload.criteria.some((item) => item.outcome === 'not_met') ? '验证未通过' : before.mastery,
     revision: before.revision + 1,
+    ...(before.advanced !== undefined ? { advanced: before.advanced || payload.criteria.every((item) => item.outcome === 'met'), needsRevalidation: !payload.criteria.every((item) => item.outcome === 'met') } : {}),
   };
 }

@@ -17,6 +17,8 @@ export interface ApplicationPersistence {
   saveSessionSnapshot?(record: StoredSession, messages: ConversationMessage[]): void;
 }
 export interface LearningStore extends ApplicationPersistence, CourseReader {
+  routeAtVersion?(courseId:string,version:number):import('../domain/types.ts').RouteView|undefined;
+  isSessionBlocked?(id:string,courseId?:string):boolean;
   transaction<T>(fn: () => T): T;
   setState(courseId: string, state: NodeStateView): void;
   reports(courseId: string): TeachingReport[];
@@ -29,11 +31,15 @@ export interface LearningStore extends ApplicationPersistence, CourseReader {
   close(): void;
 }
 export interface RuntimeBindings {
+  suggestFinish?():unknown;
+  plan?(input: unknown): Promise<unknown>;
+  propose?(input: unknown): Promise<unknown>;
+  readFile?(path: string): Promise<{text:string;path:string}>;
   submitReport(payload: unknown): Promise<TeachingReport>;
   reviewReport(reportId: string, decision: 'approve' | 'reject', reason: string): Promise<TeachingReport>;
   readMainContext?(): { goal: string; depth: string; nodes: Array<{ title: string; progress: NodeStateView['progress']; mastery: NodeStateView['mastery'] }> };
 }
-export interface RuntimeOpenOptions { reference?: RuntimeReference; bindings?: RuntimeBindings; allowEmpty?: boolean; cloneFrom?: string }
+export interface RuntimeOpenOptions { reference?: RuntimeReference; bindings?: RuntimeBindings; allowEmpty?: boolean; cloneFrom?: string; readFile?: RuntimeBindings['readFile'] }
 export type RuntimeSendOptions = { mode: 'finish' } | { mode: 'review'; context: ReportReviewContext };
 export interface OriginalMessage { role: 'user' | 'assistant' | 'other'; text: string }
 export interface LearningCoordinator {

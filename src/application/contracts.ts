@@ -63,6 +63,7 @@ export interface ConversationMessage {
   role: 'user' | 'assistant';
   text: string;
   inheritedFrom?: { sessionId: string; messageId: string };
+  incomplete?: boolean;
 }
 export type ErrorCode = 'INVALID_INPUT' | 'NOT_FOUND' | 'ROUTE_NOT_FROZEN' | 'BUSY' | 'CLOSED' | 'RUNTIME_ERROR' | 'DISPOSED' | 'FORBIDDEN' | 'NOT_SUPPORTED' | 'REPORT_FINALIZED'
   | 'CONFLICT' | 'NEEDS_CLARIFICATION' | 'ROUTE_FROZEN' | 'INVALID_ROUTE' | 'PREREQUISITE_NOT_MET' | 'MODEL_NOT_CONFIGURED';
@@ -133,6 +134,8 @@ export type RuntimeEvent =
   | { type: 'tool-start'; toolCallId: string; toolName: string }
   | { type: 'tool-end'; toolCallId: string; toolName: string; isError: boolean };
 export interface SessionRuntime {
+  retire?(sessionId: string):void;
+  stop?(sessionId: string): Promise<void>;
   open(sessionId: string, spec: RuntimeSessionSpec, options?: RuntimeOpenOptions): Promise<RuntimeReference | void>;
   send(sessionId: string, text: string, emit: (event: RuntimeEvent) => void, options?: RuntimeSendOptions): Promise<string>;
   close(sessionId: string): Promise<void>;

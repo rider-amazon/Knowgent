@@ -1,0 +1,159 @@
+import { randomUUID, createHash } from 'node:crypto';
+import { realpath, readFile, stat } from 'node:fs/promises';
+import { join, extname } from 'node:path';
+import { Check } from 'typebox/value';
+import { Type } from 'typebox';
+import { BackendCommandSchema, BackendQuerySchema } from './backend-contracts.ts';
+import { TeachingApplication } from './application.ts';
+import { SqliteLearningStore } from '../adapters/sqlite-learning-store.ts';
+import { PiLearningRuntime } from '../adapters/pi-learning-runtime.ts';
+import { PiCoursePlanner } from '../adapters/pi-course-planner.ts';
+import { ReportCoordinator } from './report-coordinator.ts';
+import { CoursePlanning } from './course-planning.ts';
+import { RouteRevisions } from './route-revisions.ts';
+import { RunScheduler, type Task } from './run-scheduler.ts';
+import { FileAccess } from './file-access.ts';
+import { LocalSettings } from './settings.ts';
+import { ApplicationError } from './errors.ts';
+import type { ModelSelection } from './planning-ports.ts';
+import type { RuntimeBindings } from './learning-ports.ts';
+import { LearningRequestSchema } from '../domain/planning.ts';
+import { inside, resolvedFile, tree } from '../adapters/local-files.ts';
+import { deleteHistory } from './deletion.ts';
+
+export interface BackendEvent {sequence:number;instanceId:string;type:string;[key:string]:unknown}
+export class TeachingBackend {
+  get dataRoot():string{return this.root;}
+  purge(courseId:string,sessionId?:string):void{for(let i=this.events.length-1;i>=0;i--){const e=this.events[i];const task=e.task as Task|undefined;if(sessionId?(e.sessionId===sessionId||task?.sessionId===sessionId):(e.courseId===courseId||task?.courseId===courseId||(typeof e.sessionId==='string'&&this.store.object('deleted',e.sessionId))))this.events.splice(i,1);}this.publish('data.deleted',{courseId,sessionId});}
+  readonly instanceId=randomUUID();readonly core:TeachingApplication;readonly store:SqliteLearningStore;readonly runtime:PiLearningRuntime;
+  readonly revisions:RouteRevisions;readonly scheduler:RunScheduler;readonly files:FileAccess;readonly settings:LocalSettings;
+  private readonly root:string;private readonly planning:CoursePlanning;
+  private readonly listeners=new Set<(event:BackendEvent)=>void>();private readonly events:BackendEvent[]=[];
+  private sequence=0;private closed=false;private readonly inflight=new Map<string,{hash:string;promise:Promise<unknown>}>();
+  constructor(root:string, options:{model?:ModelSelection}={}) {
+    this.root=root;
+    this.store=new SqliteLearningStore(join(root,'teaching.sqlite'),{course:{id:'demo',title:'离线示例',goal:'学习 Python 循环基础',depth:'基础',fixture:true},route:{courseId:'demo',version:1,status:'frozen',nodes:[{id:'loop',title:'循环求和',goal:'计算循环求和',criteria:['正确计算 sum(range(4)) 的结果']}]},states:[{nodeId:'loop',progress:'未开始',mastery:'未知',revision:0}]});
+    this.settings=new LocalSettings(this.store,join(root,'pi'));
+    if(options.model&&!this.settings.get().model)this.store.put('settings','global','',{...this.settings.get(),model:options.model});
+    this.runtime=new PiLearningRuntime(join(root,'pi'),id=>this.store.sessions().find(s=>s.view.id===id)?.reference,options.model ?? this.settings.get().model);
+    this.files=new FileAccess(this.store,root);this.revisions=new RouteRevisions(this.store);
+    this.planning=new CoursePlanning(this.store,new PiCoursePlanner(join(root,'pi'),options.model ?? this.settings.get().model));
+    this.core=new TeachingApplication(this.store,this.runtime,{persistence:this.store,planning:this.planning,learning:new ReportCoordinator(this.store,(id,entry)=>this.runtime.readOriginal(id,entry)),bindings:id=>this.bindings(id)});
+    this.core.subscribe(e=>this.publish(e.type,e));
+    this.scheduler=new RunScheduler(this.store,t=>this.run(t),id=>this.core.stop(id),t=>this.publish('task.changed',{task:t}));
+    this.scheduler.setLimit(this.settings.get().concurrency);
+    for(const course of this.store.courses())if(this.store.object('deleting',course.id))this.core.retire(this.store.sessions().filter(s=>s.view.courseId===course.id).map(s=>s.view.id));
+  }
+  private publish(type:string,data:object):void {const event:BackendEvent={...data,type,sequence:++this.sequence,instanceId:this.instanceId};this.events.push(event);if(this.events.length>10000)this.events.shift();for(const l of this.listeners)try{l(structuredClone(event));}catch{/* display failure isolated */}}
+  subscribe(listener:(e:BackendEvent)=>void):()=>void{this.listeners.add(listener);return()=>{this.listeners.delete(listener);};}
+  private course(id:string){const c=this.store.course(id);if(!c||this.store.object('deleting',id))throw new ApplicationError('NOT_FOUND','教学不存在或正在删除。');return c;}
+  private session(id:string){const s=this.store.sessions().find(s=>s.view.id===id);if(!s||this.store.object('deleting',id))throw new ApplicationError('NOT_FOUND','会话不存在或正在删除。');this.course(s.view.courseId);return s;}
+  private bindings(id:string):Partial<RuntimeBindings> {
+    const atOpen=this.store.sessions().find(s=>s.view.id===id);
+    let planningRevision=atOpen?this.store.planning(atOpen.view.courseId)?.revision:undefined;
+    const openedVersion=atOpen?this.store.route(atOpen.view.courseId)?.version??0:0;
+    const editorRevisions={draft:atOpen?this.revisions.get(atOpen.view.courseId,'draft')?.revision??0:0,proposal:atOpen?this.revisions.get(atOpen.view.courseId,'proposal')?.revision??0:0};
+    return {readFile:async path=>{try{return await this.files.read(id,path);}catch(e){if(e instanceof ApplicationError&&e.code==='FORBIDDEN'){const s=this.session(id);this.card('file.authorization',{sessionId:id,courseId:s.view.courseId,path});}throw e;}},
+      suggestFinish:()=>{const s=this.session(id);if(s.view.role!=='teacher')throw new ApplicationError('FORBIDDEN','仅teacher可建议收尾。');return this.card('teaching.finish-suggested',{sessionId:id,courseId:s.view.courseId});},
+      readMainContext:()=>{const s=this.session(id);if(s.view.role!=='main')throw new ApplicationError('FORBIDDEN','仅main可读整体规划。');const c=this.course(s.view.courseId),r=this.store.route(c.id),states=this.store.states(c.id);return {goal:c.goal,depth:c.depth,route:r,planning:this.store.planning(c.id),proposal:this.revisions.get(c.id,'proposal'),notifications:this.store.objects<{courseId:string}>('notification').filter(n=>n.courseId===c.id),nodes:(r?.nodes??[]).map(n=>({title:n.title,progress:states.find(s=>s.nodeId===n.id)?.progress??'未开始',mastery:states.find(s=>s.nodeId===n.id)?.mastery??'未知'}))};},
+      plan:async input=>{const s=this.session(id);if(s.view.role!=='main')throw new ApplicationError('FORBIDDEN','仅main可更新需求。');if(!Check(Type.Partial(LearningRequestSchema),input))throw new ApplicationError('INVALID_INPUT','需求格式无效。');const p=this.planning.get(s.view.courseId);if(planningRevision!==undefined&&p.revision!==planningRevision)throw new ApplicationError('CONFLICT','需求在模型运行期间已更新。');const result=this.planning.clarify(p.courseId,p.revision,input);planningRevision=result.revision;return result;},
+      propose:async input=>{const s=this.session(id);if(s.view.role!=='main')throw new ApplicationError('FORBIDDEN','仅main可提案。');const courseId=s.view.courseId,target=this.store.route(courseId)?.status==='frozen'?'proposal':'draft';if((this.store.route(courseId)?.version??0)!==openedVersion)throw new ApplicationError('CONFLICT','正式路线在模型运行期间已更新。');const e=this.revisions.save(courseId,target,editorRevisions[target],input);editorRevisions[target]=e.revision;this.card('route',{sessionId:id,courseId,target,revision:e.revision});return e;}};
+  }
+  private card(type:string,data:{sessionId:string;courseId:string;[key:string]:unknown}){const card={id:randomUUID(),type,...data};this.store.put('card',card.id,data.courseId,card);this.publish('card.created',{card,...data});return card;}
+  private async run(task:Task):Promise<unknown> {
+    if(task.command.type==='settings.test')return {ok:true,data:await this.settings.test(task.model)};
+    if(task.command.type==='route.generate'){this.session(task.sessionId);const route=await this.planning.generate(task.courseId,Number(task.command.expectedRevision),new PiCoursePlanner(join(this.root,'pi'),task.model));this.card('route',{sessionId:task.sessionId,courseId:task.courseId,target:'legacy-draft',revision:route.revision});return {ok:true,data:{route}};}
+    this.session(task.sessionId);
+    if(task.command.type==='report.review'){const report=this.store.reports(task.courseId).find(r=>r.id===task.command.reportId);if(report&&report.status!=='pending')return {ok:true,data:{kind:'report',report}};}
+    await this.core.releaseRuntime(task.sessionId);this.runtime.select(task.sessionId,task.model);
+    if(this.store.object<Task>('task',task.id)?.status!=='running')return {ok:false,error:{code:'CLOSED',message:'任务已停止。'}};
+    const result=await this.core.execute(task.command);
+    if(result.ok&&task.command.type==='session.finish') {
+      const report=this.store.reports(task.courseId).find(r=>r.teacherId===task.sessionId);
+      if(report?.status==='pending'){
+        let main=this.store.sessions().filter(s=>s.view.courseId===task.courseId&&s.view.role==='main'&&s.view.status!=='closed').at(-1)?.view;
+        if(!main){const opened=await this.core.execute({type:'session.open-main',courseId:task.courseId});if(opened.ok&&opened.data.kind==='session')main=opened.data.session;}
+        if(main&&!this.scheduler.list().some(t=>t.command.type==='report.review'&&t.command.reportId===report.id&&['queued','running','paused'].includes(t.status)))this.scheduler.enqueue(main.id,task.courseId,{type:'report.review',sessionId:main.id,reportId:report.id},task.model);
+      }
+    }
+    return result;
+  }
+  async execute(input:unknown):Promise<unknown> {
+    if(this.closed)return {ok:false,error:{code:'DISPOSED',message:'后端已关闭。'}};
+    if(!Check(BackendCommandSchema,input))return {ok:false,error:{code:'INVALID_INPUT',message:'命令格式不正确。'}};
+    const command=structuredClone(input), requestId=command.requestId??randomUUID();
+    const canonical=(v:unknown):unknown=>Array.isArray(v)?v.map(canonical):v&&typeof v==='object'?Object.fromEntries(Object.entries(v).sort(([a],[b])=>a.localeCompare(b)).map(([k,value])=>[k,canonical(value)])):v;
+    const {requestId:ignored,...body}=command;
+    const hash=createHash('sha256').update(JSON.stringify(canonical(body))).digest('hex');command.requestId=requestId;
+    const cached=this.store.object<{hash:string;result:unknown}>('receipt',requestId);
+    if(cached)return cached.hash===hash?cached.result:{ok:false,requestId,error:{code:'CONFLICT',message:'同一requestId不能用于不同操作。'}};
+    const pending=this.inflight.get(requestId);if(pending)return pending.hash===hash?pending.promise:{ok:false,requestId,error:{code:'CONFLICT',message:'请求标识冲突。'}};
+    const promise=(async()=>{
+      try{const data=await this.handle(command);const result={ok:true,requestId,data};
+        // Receipts contain no request bodies or credential values. Deleted teaching receipts are removed with the teaching.
+        const courseId='courseId' in command?command.courseId:'sessionId' in command?this.store.sessions().find(s=>s.view.id===command.sessionId)?.view.courseId??'':command.type==='teaching.create'?(data as {session?:{courseId:string}}).session?.courseId??'':'';
+        this.store.put('receipt',requestId,courseId,{hash,result});return result;
+      }catch(e){return {ok:false,requestId,error:{code:e instanceof ApplicationError?e.code:'RUNTIME_ERROR',message:e instanceof ApplicationError?e.message:'操作失败，请查询实际状态，不自动重试。'}};}
+    })();this.inflight.set(requestId,{hash,promise});try{return await promise;}finally{this.inflight.delete(requestId);}
+  }
+  private async handle(c:import('typebox').Static<typeof BackendCommandSchema>):Promise<unknown> {
+    if('courseId'in c&&c.type!=='teaching.delete')this.course(c.courseId);
+    if('sessionId'in c&&c.type!=='side.delete')this.session(c.sessionId);
+    switch(c.type){
+      case 'route.generate':{let main=this.store.sessions().find(s=>s.view.courseId===c.courseId&&s.view.role==='main'&&s.view.status!=='closed');if(!main){const result=this.unwrap(await this.core.execute({type:'session.open-main',courseId:c.courseId}));if(result.kind==='session')main=this.session(result.session.id);}if(!main)throw new ApplicationError('NOT_FOUND','请先打开main。');return this.scheduler.enqueue(main.view.id,c.courseId,c,this.settings.get().model);}
+      case 'teaching.create':{const workspace=await realpath(c.workspace);if(!(await stat(workspace)).isDirectory())throw new ApplicationError('INVALID_INPUT','请选择文件夹。');const id=`teaching-${createHash('sha256').update(c.requestId!).digest('hex').slice(0,32)}`;if(this.store.object('deleted',id))throw new ApplicationError('NOT_FOUND','原教学已删除；重新创建请使用新操作标识。');const existing=this.store.course(id);if(existing){if(existing.title!==c.title||existing.workspace!==workspace)throw new ApplicationError('CONFLICT','创建标识已用于其他教学。');const main=this.store.sessions().find(s=>s.view.courseId===id&&s.view.role==='main');if(main)return {kind:'session',session:main.view};}else this.store.transaction(()=>{this.store.saveCourse({id,title:c.title,workspace,goal:'',depth:'',fixture:!this.settings.get().model});this.store.savePlanning({courseId:id,revision:1,input:{goal:''},status:'needs_clarification',questions:[{field:'basis',question:'请在main中说明目标、基础和希望达到的深度。'}]});});return this.unwrap(await this.core.execute({type:'session.open-main',courseId:id}));}
+      case 'editor.save':return this.revisions.save(c.courseId,c.target,c.expectedRevision,c.canvas);
+      case 'editor.move':return this.revisions.move(c.courseId,c.target,c.expectedRevision,c.direction);
+      case 'route.save-formal':{const route=this.revisions.apply(c.courseId,c.expectedVersion,c.canvas,c.choices);this.publish('card.route-applied',{courseId:c.courseId,route});return route;}
+      case 'proposal.confirm':{const route=this.revisions.apply(c.courseId,c.expectedVersion,undefined,c.choices,c.expectedRevision);this.publish('card.route-applied',{courseId:c.courseId,route});return route;}
+      case 'route.confirm':{const e=this.revisions.get(c.courseId,'draft');if(e){if(e.revision!==c.expectedRevision||e.status!=='editing')throw new ApplicationError('CONFLICT','草案已变更或已经应用。');const route=this.revisions.apply(c.courseId,e.baseVersion,e.history[e.cursor],{});this.publish('card.route-applied',{courseId:c.courseId,route});return route;}const draft=this.store.route(c.courseId);if(!draft||draft.revision!==c.expectedRevision)throw new ApplicationError('CONFLICT','草案已变更。');if(draft.status==='frozen')return {kind:'route',route:draft};return this.revisions.apply(c.courseId,draft.version,this.revisions.canvas(c.courseId),{});}
+      case 'proposal.reject':return this.revisions.reject(c.courseId,c.expectedRevision);
+      case 'layout.save':{const before=this.store.object<{revision:number}>('layout',c.courseId);if((before?.revision??0)!==c.expectedRevision)throw new ApplicationError('CONFLICT','布局已更新。');const value={revision:c.expectedRevision+1,value:c.value};this.store.put('layout',c.courseId,c.courseId,value);return value;}
+      case 'message.send':case 'session.finish':case 'report.review':return this.scheduler.enqueue(c.sessionId,this.session(c.sessionId).view.courseId,c,this.settings.get().model);
+      case 'message.attach':{const grants=[];for(const path of c.files)grants.push(await this.files.authorize(c.sessionId,path,false));return this.scheduler.enqueue(c.sessionId,this.session(c.sessionId).view.courseId,{type:'message.send',sessionId:c.sessionId,requestId:c.requestId,text:`${c.text}\n用户为本会话授权读取的附件路径：${grants.map(g=>g.path).join('\n')}`},this.settings.get().model);}
+      case 'queue.edit':return this.scheduler.edit(c.taskId,c.expectedRevision,c.text);
+      case 'queue.cancel':return this.scheduler.edit(c.taskId,c.expectedRevision,undefined,true);
+      case 'queue.resume':this.scheduler.resume(c.sessionId);return {resumed:true};
+      case 'run.stop':await this.scheduler.stop(c.sessionId);return {stopped:true};
+      case 'task.retry':{const t=this.scheduler.list().find(t=>t.id===c.taskId);if(!t||!['failed','interrupted','stopped'].includes(t.status))throw new ApplicationError('CONFLICT','仅失败或已停止任务可手动重试。');if(t.command.type!=='settings.test')this.session(t.sessionId);const next=this.scheduler.enqueue(t.sessionId,t.courseId,{...t.command,requestId:c.requestId},this.settings.get().model);return next;}
+      case 'file.authorize':return this.files.authorize(c.sessionId,c.path,c.confirmExternal??false);
+      case 'file.revoke':this.files.revoke(c.sessionId,c.path);return {revoked:true};
+      case 'settings.update':{const value=await this.settings.update(c.expectedRevision,c.patch,c.apiKey);this.scheduler.setLimit(value.concurrency);this.runtime.defaultSelection(value.model);return this.settings.view();}
+      case 'settings.test':return this.scheduler.enqueue('$connection-test','',c,this.settings.get().model);
+      case 'teaching.delete':case 'side.delete':return deleteHistory(this,c);
+      default:{if(c.type==='session.open-main'||c.type==='session.open-teacher'||c.type==='session.next'){
+          // Existing sessions use submission-time model snapshots; new sessions use current settings.
+          this.runtimeDefaultModel();
+        }
+        const result=this.unwrap(await this.core.execute(c));
+        if(c.type==='course.clarify'){const course=this.store.course(c.courseId);if(course?.workspace){const originalTitle=this.store.object<string>('teaching-title',course.id);if(originalTitle)this.store.saveCourse({...course,title:originalTitle});}}
+        return result;
+      }
+    }
+  }
+  private runtimeDefaultModel():void{this.runtime.defaultSelection(this.settings.get().model);}
+  private unwrap<T>(result:{ok:true;data:T}|{ok:false;error:{code:import('./contracts.ts').ErrorCode;message:string}}):T{if(!result.ok)throw new ApplicationError(result.error.code,result.error.message);return result.data;}
+  async query(input:unknown):Promise<unknown>{
+    if(this.closed)return {ok:false,error:{code:'DISPOSED',message:'后端已关闭。'}};
+    if(!Check(BackendQuerySchema,input))return {ok:false,error:{code:'INVALID_INPUT',message:'查询格式不正确。'}};
+    try{
+      const c=input;if('courseId'in c)this.course(c.courseId);if('sessionId'in c&&c.sessionId)this.session(c.sessionId);
+      let data:unknown;
+      switch(c.type){
+        case 'backend.state':data={instanceId:this.instanceId,sequence:this.sequence,gap:(c.after??0)<(this.events[0]?.sequence??1)-1,events:this.events.filter(e=>e.sequence>(c.after??0)),tasks:this.scheduler.list()};break;
+        case 'editor.get':data=this.revisions.get(c.courseId,c.target)??null;break;
+        case 'layout.get':data=this.store.object('layout',c.courseId)??null;break;
+        case 'route.diff':{const proposal=this.revisions.get(c.courseId,'proposal'),formal=this.store.route(c.courseId),canvas=proposal?.history[proposal.cursor];const before=formal?.nodes??[],after=canvas?.nodes??[];data={formal,proposal:canvas,status:proposal?.status,revision:proposal?.revision,added:after.filter(n=>!before.some(b=>b.id===n.id)),removed:before.filter(n=>!after.some(a=>a.id===n.id)),changed:after.filter(n=>{const b=before.find(b=>b.id===n.id);return b&&(b.title!==n.title||b.goal!==n.goal||JSON.stringify(b.criteria)!==JSON.stringify(n.criteria));}),orderChanged:JSON.stringify(before.map(n=>n.id))!==JSON.stringify(after.map(n=>n.id))};break;}
+        case 'task.list':data=this.scheduler.list().filter(t=>!c.sessionId||t.sessionId===c.sessionId);break;
+        case 'settings.get':data=await this.settings.view();break;
+        case 'file.grants':data=this.files.grants(c.sessionId);break;
+        case 'card.list':data=this.store.objects<{sessionId:string}>('card').filter(card=>card.sessionId===c.sessionId);break;
+        case 'file.read':data=await this.files.read(c.sessionId,c.path);break;
+        case 'file.tree':{const root=this.course(c.courseId).workspace!;const target=await resolvedFile(c.path??'.',root);await this.files.assertPublic(target);data=await tree(root,target);break;}
+        case 'file.preview':{const root=await realpath(this.course(c.courseId).workspace!),actual=await resolvedFile(c.path,root);if(!inside(root,actual))throw new ApplicationError('FORBIDDEN','预览仅限工作区文件。');await this.files.assertPublic(actual);const s=await stat(actual);if(!s.isFile()||s.size>10*1024*1024)throw new ApplicationError('NOT_SUPPORTED','文件过大或不是普通文件。');const mime:Record<string,string>={'.pdf':'application/pdf','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.gif':'image/gif'};const ext=extname(actual).toLowerCase();if(!mime[ext]&&!['.txt','.md','.json','.ts','.js','.py','.csv','.html','.css','.yaml','.yml','.xml','.toml','.ini','.sql','.mjs','.c','.cpp','.h','.java','.rs','.sh','.ps1','.log'].includes(ext))throw new ApplicationError('NOT_SUPPORTED','此类型暂不支持预览。');data={path:actual,mime:mime[ext]??'text/plain',base64:(await readFile(actual)).toString('base64')};break;}
+        default:return this.core.query(c);
+      }return {ok:true,data};
+    }catch(e){return {ok:false,error:{code:e instanceof ApplicationError?e.code:'RUNTIME_ERROR',message:e instanceof ApplicationError?e.message:'查询失败。'}};}
+  }
+  async dispose():Promise<void>{if(this.closed)return;this.closed=true;await this.scheduler.dispose();await this.core.dispose();this.listeners.clear();}
+}

@@ -47,7 +47,7 @@ export class CoursePlanning implements PlanningCoordinator {
       plan.input = { ...plan.input, ...fields }; plan.questions = this.questions(plan.input);
       plan.status = plan.questions.length ? 'needs_clarification' : 'ready'; plan.revision++;
       const course = this.store.course(id)!;
-      this.store.saveCourse({ ...course, title: plan.input.goal.slice(0, 80), goal: plan.input.goal, depth: plan.input.depth ?? '' });
+      this.store.saveCourse({ ...course, title: course.workspace ? course.title : plan.input.goal.slice(0, 80), goal: plan.input.goal, depth: plan.input.depth ?? '' });
       this.store.savePlanning(plan); return plan;
     });
   }
@@ -67,14 +67,14 @@ export class CoursePlanning implements PlanningCoordinator {
       nodes: proposal.nodes.map((node) => ({ id: ids.get(node.key)!, key: node.key, title: node.title, goal: node.goal, criteria: [...node.criteria], dependencies: (node.dependencies ?? []).map((dependency) => ids.get(dependency)!), ...(node.referenceQuotes?.length ? { referenceQuotes: [...node.referenceQuotes] } : {}) })),
     };
   }
-  async generate(id: string, revision: number): Promise<RouteView> {
+  async generate(id: string, revision: number, planner:CoursePlanner=this.planner): Promise<RouteView> {
     const plan = this.editable(id); this.checkRevision(plan.revision, revision);
     if (plan.questions.length) throw new ApplicationError('NEEDS_CLARIFICATION', '请先补齐基础与目标深度。');
-    const proposal = await this.planner.generate(structuredClone(plan.input));
+    const proposal = await planner.generate(structuredClone(plan.input));
     return this.store.transaction(() => {
       const current = this.editable(id); this.checkRevision(current.revision, revision);
       const route = this.draft(id, proposal, this.store.route(id));
-      this.store.saveCourse({ ...this.store.course(id)!, fixture: this.planner.fixture });
+      this.store.saveCourse({ ...this.store.course(id)!, fixture: planner.fixture });
       this.store.saveRoute(route); this.store.archiveRoute(route);
       this.store.savePlanning({ ...current, status: 'draft', revision: current.revision + 1 });
       return route;
@@ -99,7 +99,7 @@ export class CoursePlanning implements PlanningCoordinator {
       const frozen: RouteView = { ...route, status: 'frozen', confirmedAt: new Date().toISOString() };
       this.store.saveRoute(frozen);
       const course = this.store.course(id)!;
-      this.store.saveCourse({ ...course, goal: route.goal!, depth: route.depth!, title: route.title! });
+      this.store.saveCourse({ ...course, goal: route.goal!, depth: route.depth!, title: course.workspace ? course.title : route.title! });
       for (const node of route.nodes) this.store.setState(id, { nodeId: node.id, progress: '未开始', mastery: '未知', revision: 0 });
       this.store.savePlanning({ ...plan, status: 'frozen', revision: plan.revision + 1 });
       return frozen;
@@ -114,7 +114,7 @@ export class CoursePlanning implements PlanningCoordinator {
       if (progress.status !== 'learning' || progress.currentNodeId !== nodeId) throw new ApplicationError('CONFLICT', '只能明确跳过当前待完成节点。');
       const before = states.find((state) => state.nodeId === nodeId)!;
       this.checkRevision(before.revision, revision);
-      const after = { ...before, progress: '用户跳过' as const, revision: before.revision + 1 };
+      const after = { ...before, progress: '用户跳过' as const, revision: before.revision + 1, ...(before.advanced!==undefined?{advanced:true}:{}) };
       this.store.setState(id, after);
       this.store.addChange({ id: randomUUID(), courseId: id, nodeId, actorId: 'user', before, after, reason: '用户明确确认跳过当前节点并继续', timestamp: new Date().toISOString() });
     });

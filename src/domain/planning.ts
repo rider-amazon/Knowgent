@@ -31,6 +31,7 @@ export interface ProgressView {
   currentNodeId?: string; completedCount: number; verifiedCount: number; skippedCount: number; total: number;
 }
 export function passed(state?: NodeStateView): boolean {
+  if (state?.advanced !== undefined) return state.advanced;
   return state?.mastery === '已验证' || state?.progress === '诊断通过' || state?.progress === '用户跳过';
 }
 export function progressOf(courseId: string, route: RouteView | undefined, states: NodeStateView[]): ProgressView {

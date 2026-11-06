@@ -8,6 +8,11 @@ import { ReportCoordinator } from './application/report-coordinator.ts';
 import { CoursePlanning } from './application/course-planning.ts';
 import { PiCoursePlanner } from './adapters/pi-course-planner.ts';
 import type { CoursePlanner, ModelSelection } from './application/planning-ports.ts';
+import { TeachingBackend } from './application/backend.ts';
+
+export function createBackendApplication(dataRoot=join(process.cwd(),'.teacher-agent','learning'),options:{model?:ModelSelection}={}):TeachingBackend {
+  return new TeachingBackend(dataRoot,options);
+}
 
 export function createDemoApplication(dataRoot = join(process.cwd(), '.teacher-agent', 'demo')): TeachingApplication {
   const courses = new MemoryCourseReader({
