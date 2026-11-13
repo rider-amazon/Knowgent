@@ -221,9 +221,10 @@ async function showSettings(){
   const secretLabel=field('API Key',secret),status=el('p',{class:'muted small'}),grants=el('div',{class:'grant-list'});
   const resultLine=el('p',{class:'settings-test-result small',role:'status','aria-label':'最新连接测试结果'});
   let loading=false,saving=false,pending=false,catalogVersion=0,cancelConfirmation,testError='';
+  const keyDrafts=new Map();
   const latest=()=>[...tasks.values()].filter(t=>t.sessionId==='$connection-test').at(-1);
-  const matchesSaved=()=>model.value&&settings.model?.provider===provider.value&&settings.model.model===model.value&&!secret.value.trim();
-  const refreshControls=()=>{test.disabled=loading||saving||pending||!matchesSaved()||['queued','running'].includes(latest()?.status);saveButton.disabled=loading||saving;};
+  const hasTestInputs=()=>provider.value&&model.value&&secret.value.trim();
+  const refreshControls=()=>{test.disabled=loading||pending||!hasTestInputs()||['queued','running'].includes(latest()?.status);saveButton.disabled=loading||saving;};
   const update=()=>{
     const task=latest(),error=task?.result?.error,selection=task?.model;
     const message=testError||(!task?'尚未测试连接。':[
@@ -233,8 +234,8 @@ async function showSettings(){
     ].filter(Boolean).join(' · '));
     resultLine.textContent=message;resultLine.title=message;refreshControls();
   };
-  function showKeyState(){const label=labels[provider.value];secretLabel.firstElementChild.textContent=`${label} API Key`;secret.setAttribute('aria-label',`${label} API Key`);secret.placeholder=settings.keyConfiguredByProvider?.[provider.value]?'已配置，留空不改':`输入 ${label} API Key`;}
-  function showSaved(){const selection=settings.model;status.textContent=selection?`当前已保存：${labels[selection.provider]??selection.provider} · ${selection.model}`:'尚未配置模型，请选择后保存。';}
+  function showKeyState(){const label=labels[provider.value];secretLabel.firstElementChild.textContent=`${label} API Key`;secret.setAttribute('aria-label',`${label} API Key`);secret.placeholder=settings.keyConfiguredByProvider?.[provider.value]?'已配置，测试请填写 Key':`输入 ${label} API Key`;}
+  function showSaved(){const selection=settings.model;status.textContent=selection?`当前已保存：${labels[selection.provider]??selection.provider} · ${selection.model}`:'尚未保存模型设置。';}
   async function loadModels(){
     const selectedProvider=provider.value,version=++catalogVersion;loading=true;showKeyState();model.replaceChildren(el('option',{value:''},'正在读取模型…'));model.disabled=true;refreshControls();
     try{
@@ -250,20 +251,22 @@ async function showSettings(){
     if(!model.value&&(apiKey||(settings.model&&settings.model.provider!==selectedProvider)))throw new Error('请先选择该供应商的模型。');
     const patch={theme:theme.value,concurrency:Number(concurrency.value),...(model.value?{model:{provider:selectedProvider,model:model.value}}:{})};
     saving=true;provider.disabled=model.disabled=secret.disabled=true;refreshControls();
-    try{settings=await command({type:'settings.update',expectedRevision:settings.revision,patch,...(apiKey?{apiKey,apiKeyProvider:selectedProvider}:{})});secret.value='';applyTheme(settings.theme);showKeyState();showSaved();}
+    try{settings=await command({type:'settings.update',expectedRevision:settings.revision,patch,...(apiKey?{apiKey,apiKeyProvider:selectedProvider}:{})});applyTheme(settings.theme);showKeyState();showSaved();}
     finally{saving=false;provider.disabled=model.disabled=secret.disabled=false;refreshControls();}
   }),'primary');
   const test=btn('测试模型连接',act(async()=>{
-    const selection=settings.model;pending=true;refreshControls();
+    const selection={provider:provider.value,model:model.value};pending=true;refreshControls();
     try{
       if(!await confirmActionAfterSettings(`将向 ${labels[selection.provider]} 的 ${selection.model} 发出一次请求，可能产生费用。`))return;
-      if(!matchesSaved()||settings.model!==selection)throw new Error('配置已变更，请保存后重新发起测试。');
-      testError='';const task=await command({type:'settings.test',confirm:true});rememberTask(task);
+      if(!hasTestInputs()||provider.value!==selection.provider||model.value!==selection.model)throw new Error('请选择模型并填写 Key 后重新发起测试。');
+      testError='';const task=await command({type:'settings.test',confirm:true,draft:{selection,apiKey:secret.value.trim()}});rememberTask(task);
     }catch(error){testError=error.message;}finally{pending=false;update();}
   }));
-  const dlg=modal('设置',el('div',{class:'form-stack'},field('主题',theme),field('最大并发请求',concurrency),field('模型供应商',provider),field('模型 ID',model),secretLabel,status,el('div',{class:'settings-tests'},test,resultLine),el('h3',{},'已授权文件'),grants),[btn('关闭',()=>dlg.close()),saveButton],()=>{secret.value='';cancelConfirmation?.();if(settingsTaskView===update)settingsTaskView=undefined;});
+  const dlg=modal('设置',el('div',{class:'form-stack'},field('主题',theme),field('最大并发请求',concurrency),field('模型供应商',provider),field('模型 ID',model),secretLabel,status,el('div',{class:'settings-tests'},test,resultLine),el('h3',{},'已授权文件'),grants),[btn('关闭',()=>dlg.close()),saveButton],()=>{secret.value='';keyDrafts.clear();cancelConfirmation?.();if(settingsTaskView===update)settingsTaskView=undefined;});
   function confirmActionAfterSettings(text){const answer=el('div',{class:'inline-confirm'},el('p',{},text));return new Promise(resolve=>{const done=ok=>{answer.remove();cancelConfirmation=undefined;resolve(ok);};cancelConfirmation=()=>done(false);answer.append(btn('取消',()=>done(false)),btn('明确发起测试',()=>done(true),'primary'));resultLine.after(answer);});}
-  provider.onchange=()=>{secret.value='';showSaved();void loadModels();};model.onchange=secret.oninput=refreshControls;
+  provider.onchange=()=>{cancelConfirmation?.();secret.value=keyDrafts.get(provider.value)??'';void loadModels();};
+  model.onchange=()=>{cancelConfirmation?.();refreshControls();};
+  secret.oninput=()=>{keyDrafts.set(provider.value,secret.value);refreshControls();};
   settingsTaskView=update;showSaved();update();void loadModels();
   await Promise.allSettled([...sessions.values()].filter(s=>courses.get(s.courseId)?.workspace).map(async s=>{for(const grant of await query({type:'file.grants',sessionId:s.id})){const row=el('div',{class:'grant-row'},el('span',{},`${courses.get(s.courseId)?.title} · ${name(s)} · ${grant.path}`));row.append(ib('close','撤销文件授权',act(async()=>{await command({type:'file.revoke',sessionId:s.id,path:grant.path});row.remove();notice('已撤销授权。');})));grants.append(row);}}));
   if(!grants.childNodes.length)grants.append(el('p',{class:'muted small'},'没有已保存的授权。'));

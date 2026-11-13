@@ -6,6 +6,8 @@ const req={requestId:Type.Optional(id)};
 const target=Type.Union([Type.Literal('draft'),Type.Literal('proposal')]);
 const choices=Type.Record(Type.String(),Type.Union([Type.Literal('keep'),Type.Literal('revalidate')]));
 const settingsProvider=Type.Union([Type.Literal('deepseek'),Type.Literal('groq')]);
+const modelSelection=Type.Object({provider:settingsProvider,model:id},opt);
+const apiKey=Type.String({minLength:1,maxLength:4096,pattern:'\\S'});
 export const BackendCommandSchema=Type.Union([CommandSchema,
   Type.Object({...req,type:Type.Literal('teaching.create'),title:text,workspace:id},opt),
   Type.Object({...req,type:Type.Literal('editor.save'),courseId:id,target,expectedRevision:rev,canvas:CanvasSchema},opt),
@@ -22,8 +24,8 @@ export const BackendCommandSchema=Type.Union([CommandSchema,
   Type.Object({...req,type:Type.Literal('file.authorize'),sessionId:id,path:id,confirmExternal:Type.Optional(Type.Boolean()),confirm:Type.Literal(true)},opt),
   Type.Object({...req,type:Type.Literal('file.revoke'),sessionId:id,path:id},opt),
   Type.Object({...req,type:Type.Literal('message.attach'),sessionId:id,text,files:Type.Array(id,{minItems:1,maxItems:10})},opt),
-  Type.Object({...req,type:Type.Literal('settings.update'),expectedRevision:rev,patch:Type.Object({theme:Type.Optional(Type.Union([Type.Literal('system'),Type.Literal('light'),Type.Literal('dark')])),concurrency:Type.Optional(Type.Integer({minimum:1,maximum:16})),model:Type.Optional(Type.Object({provider:settingsProvider,model:id},opt))},opt),apiKey:Type.Optional(Type.String({minLength:1,maxLength:4096})),apiKeyProvider:Type.Optional(settingsProvider)},opt),
-  Type.Object({...req,type:Type.Literal('settings.test'),confirm:Type.Literal(true)},opt),
+  Type.Object({...req,type:Type.Literal('settings.update'),expectedRevision:rev,patch:Type.Object({theme:Type.Optional(Type.Union([Type.Literal('system'),Type.Literal('light'),Type.Literal('dark')])),concurrency:Type.Optional(Type.Integer({minimum:1,maximum:16})),model:Type.Optional(modelSelection)},opt),apiKey:Type.Optional(apiKey),apiKeyProvider:Type.Optional(settingsProvider)},opt),
+  Type.Object({...req,type:Type.Literal('settings.test'),confirm:Type.Literal(true),draft:Type.Optional(Type.Object({selection:modelSelection,apiKey},opt))},opt),
   Type.Object({...req,type:Type.Literal('teaching.delete'),courseId:id,confirm:Type.Literal(true)},opt),
   Type.Object({...req,type:Type.Literal('side.delete'),sessionId:id,confirm:Type.Literal(true)},opt),
 ]);

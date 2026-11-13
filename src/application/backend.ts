@@ -30,6 +30,7 @@ export class TeachingBackend {
   private readonly root:string;private readonly planning:CoursePlanning;
   private readonly listeners=new Set<(event:BackendEvent)=>void>();private readonly events:BackendEvent[]=[];
   private sequence=0;private closed=false;private readonly inflight=new Map<string,{hash:string;promise:Promise<unknown>}>();
+  private readonly connectionTestKeys=new Map<string,string>();
   constructor(root:string, options:{model?:ModelSelection}={}) {
     this.root=root;
     this.store=new SqliteLearningStore(join(root,'teaching.sqlite'),{course:{id:'demo',title:'离线示例',goal:'学习 Python 循环基础',depth:'基础',fixture:true},route:{courseId:'demo',version:1,status:'frozen',nodes:[{id:'loop',title:'循环求和',goal:'计算循环求和',criteria:['正确计算 sum(range(4)) 的结果']}]},states:[{nodeId:'loop',progress:'未开始',mastery:'未知',revision:0}]});
@@ -40,7 +41,10 @@ export class TeachingBackend {
     this.planning=new CoursePlanning(this.store,new PiCoursePlanner(join(root,'pi'),options.model ?? this.settings.get().model));
     this.core=new TeachingApplication(this.store,this.runtime,{persistence:this.store,planning:this.planning,learning:new ReportCoordinator(this.store,(id,entry)=>this.runtime.readOriginal(id,entry)),bindings:id=>this.bindings(id)});
     this.core.subscribe(e=>this.publish(e.type,e));
-    this.scheduler=new RunScheduler(this.store,t=>this.run(t),id=>this.core.stop(id),t=>this.publish('task.changed',{task:t}));
+    this.scheduler=new RunScheduler(this.store,t=>this.run(t),id=>this.core.stop(id),t=>{
+      if(t.sessionId==='$connection-test'&&t.status!=='queued'&&t.status!=='running'&&typeof t.command.requestId==='string')this.connectionTestKeys.delete(t.command.requestId);
+      this.publish('task.changed',{task:t});
+    });
     this.scheduler.setLimit(this.settings.get().concurrency);
     for(const course of this.store.courses())if(this.store.object('deleting',course.id))this.core.retire(this.store.sessions().filter(s=>s.view.courseId===course.id).map(s=>s.view.id));
   }
@@ -62,7 +66,12 @@ export class TeachingBackend {
   private card(type:string,data:{sessionId:string;courseId:string;[key:string]:unknown}){const card={id:randomUUID(),type,...data};this.store.put('card',card.id,data.courseId,card);this.publish('card.created',{card,...data});return card;}
   private async run(task:Task):Promise<unknown> {
     if(task.command.type==='settings.test'){
-      try{return {ok:true,data:await this.settings.test(task.model)};}
+      try{
+        const requestId=String(task.command.requestId),apiKey=this.connectionTestKeys.get(requestId);
+        this.connectionTestKeys.delete(requestId);
+        if(task.command.usesDraftKey&&!apiKey)throw new ApplicationError('MODEL_NOT_CONFIGURED','请重新输入 API Key 后发起测试。');
+        return {ok:true,data:await this.settings.test(task.model,apiKey)};
+      }
       catch(error){return {ok:false,error:{message:error instanceof ApplicationError?error.message:'连接测试失败，请检查密钥、模型权限或网络。'}};}
     }
     if(task.command.type==='route.generate'){this.session(task.sessionId);const route=await this.planning.generate(task.courseId,Number(task.command.expectedRevision),new PiCoursePlanner(join(this.root,'pi'),task.model));this.card('route',{sessionId:task.sessionId,courseId:task.courseId,target:'legacy-draft',revision:route.revision,title:route.title,nodeCount:route.nodes.length});return {ok:true,data:{route}};}
@@ -118,15 +127,20 @@ export class TeachingBackend {
       case 'queue.cancel':return this.scheduler.edit(c.taskId,c.expectedRevision,undefined,true);
       case 'queue.resume':this.scheduler.resume(c.sessionId);return {resumed:true};
       case 'run.stop':await this.scheduler.stop(c.sessionId);return {stopped:true};
-      case 'task.retry':{const t=this.scheduler.list().find(t=>t.id===c.taskId);if(!t||!['failed','interrupted','stopped'].includes(t.status))throw new ApplicationError('CONFLICT','仅失败或已停止任务可手动重试。');if(t.command.type!=='settings.test')this.session(t.sessionId);const next=this.scheduler.enqueue(t.sessionId,t.courseId,{...t.command,requestId:c.requestId},this.settings.get().model);return next;}
+      case 'task.retry':{const t=this.scheduler.list().find(t=>t.id===c.taskId);if(!t||!['failed','interrupted','stopped'].includes(t.status))throw new ApplicationError('CONFLICT','仅失败或已停止任务可手动重试。');if(t.command.usesDraftKey)throw new ApplicationError('INVALID_INPUT','请重新输入 API Key 后发起测试。');if(t.command.type!=='settings.test')this.session(t.sessionId);const next=this.scheduler.enqueue(t.sessionId,t.courseId,{...t.command,requestId:c.requestId},this.settings.get().model);return next;}
       case 'file.authorize':return this.files.authorize(c.sessionId,c.path,c.confirmExternal??false);
       case 'file.revoke':this.files.revoke(c.sessionId,c.path);return {revoked:true};
       case 'settings.update':{const value=await this.settings.update(c.expectedRevision,c.patch,c.apiKey,c.apiKeyProvider);this.scheduler.setLimit(value.concurrency);this.runtime.defaultSelection(value.model);return this.settings.view();}
       case 'settings.test':{
         const id='$connection-test',tests=this.scheduler.list().filter(t=>t.sessionId===id);
-        const existing=tests.find(t=>t.command.requestId===c.requestId||t.status==='running'||t.status==='queued');if(existing)return existing;
+        const existing=tests.find(t=>t.command.requestId===c.requestId||t.status==='running'||t.status==='queued');
+        if(existing){if(c.draft&&existing.command.requestId!==c.requestId)throw new ApplicationError('BUSY','已有连接测试正在进行。');return existing;}
         for(const paused of tests.filter(t=>t.status==='paused'))this.scheduler.edit(paused.id,paused.revision,undefined,true);
-        this.scheduler.resume(id);return this.scheduler.enqueue(id,'',c,this.settings.get().model);
+        this.scheduler.resume(id);
+        if(!c.draft)return this.scheduler.enqueue(id,'',c,this.settings.get().model);
+        const task=this.scheduler.enqueue(id,'',{type:c.type,requestId:c.requestId,confirm:c.confirm,usesDraftKey:true},c.draft.selection);
+        this.connectionTestKeys.set(c.requestId!,c.draft.apiKey.trim());
+        return task;
       }
       case 'teaching.delete':case 'side.delete':return deleteHistory(this,c);
       default:{if(c.type==='session.open-main'||c.type==='session.open-teacher'||c.type==='session.next'){
@@ -165,5 +179,5 @@ export class TeachingBackend {
       }return {ok:true,data};
     }catch(e){return {ok:false,error:{code:e instanceof ApplicationError?e.code:'RUNTIME_ERROR',message:e instanceof ApplicationError?e.message:'查询失败。'}};}
   }
-  async dispose():Promise<void>{if(this.closed)return;this.closed=true;await this.scheduler.dispose();await this.core.dispose();this.listeners.clear();}
+  async dispose():Promise<void>{if(this.closed)return;this.closed=true;await this.scheduler.dispose();this.connectionTestKeys.clear();await this.core.dispose();this.listeners.clear();}
 }

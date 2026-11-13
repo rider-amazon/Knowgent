@@ -1,7 +1,7 @@
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { TeachingBackend } from '../src/application/backend.ts';
 import { startBackendServer } from '../src/web/server.ts';
 import { configuredModel } from '../src/adapters/pi-model.ts';
@@ -41,18 +41,41 @@ describe('同源教学页面',()=>{
       const save=(expectedRevision:number,provider:string,model:string,apiKey?:string,apiKeyProvider=provider)=>request('/api/command',{type:'settings.update',expectedRevision,patch:{model:{provider,model}},...(apiKey?{apiKey,apiKeyProvider}:{})});
       const deepseekKey='fixture-deepseek-not-real',groqKey='fixture-groq-not-real';
       expect(await (await save(0,'deepseek','deepseek-flash',deepseekKey)).json()).toMatchObject({ok:true,data:{keyConfiguredByProvider:{deepseek:true,groq:false}}});
+      const authPath=join(data,'pi','auth.json');
+      const authBefore=await readFile(authPath,'utf8'),draftKey='fixture-groq-draft-not-real';
+      const selection={provider:'groq',model:'openai/gpt-oss-20b'};
+      const providerCalls:{url:string;authorization:string|null;model:string}[]=[];
+      const localFetch=globalThis.fetch;
+      const fetchMock=vi.spyOn(globalThis,'fetch').mockImplementation(async(input,init)=>{
+        const outgoing=new Request(input,init);
+        if(new URL(outgoing.url).origin===service.url)return localFetch(outgoing);
+        if(outgoing.url!=='https://api.groq.com/openai/v1/chat/completions')throw new Error('Unexpected external request');
+        const body=await outgoing.json();
+        providerCalls.push({url:outgoing.url,authorization:outgoing.headers.get('authorization'),model:body.model});
+        const chunk={id:'fixture',object:'chat.completion.chunk',created:0,model:body.model,choices:[{index:0,delta:{content:'OK'},finish_reason:'stop'}]};
+        return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`,{headers:{'Content-Type':'text/event-stream'}});
+      });
+      try{
+        const draftTest=await (await request('/api/command',{type:'settings.test',confirm:true,draft:{selection,apiKey:draftKey}})).text();
+        expect(JSON.parse(draftTest)).toMatchObject({ok:true,data:{model:selection}});
+        expect(draftTest).not.toContain(draftKey);
+        await app.scheduler.idle();
+        expect(app.scheduler.list().find(t=>t.id===JSON.parse(draftTest).data.id)).toMatchObject({status:'succeeded',result:{data:{connected:true,model:selection}}});
+        expect(providerCalls).toEqual([{url:'https://api.groq.com/openai/v1/chat/completions',authorization:`Bearer ${draftKey}`,model:selection.model}]);
+      }finally{fetchMock.mockRestore();}
+      expect(await readFile(authPath,'utf8')).toBe(authBefore);
+      expect(app.settings.get()).toMatchObject({revision:1,model:{provider:'deepseek',model:'deepseek-flash'}});
       expect(await (await save(1,'groq','openai/gpt-oss-20b',groqKey,'deepseek')).json()).toMatchObject({ok:false,error:{code:'INVALID_INPUT'}});
       expect(await (await save(1,'groq','deepseek-flash',groqKey)).json()).toMatchObject({ok:false,error:{code:'MODEL_NOT_CONFIGURED'}});
       const saved=await (await save(1,'groq','openai/gpt-oss-20b',groqKey)).text();
       expect(JSON.parse(saved)).toMatchObject({ok:true,data:{model:{provider:'groq',model:'openai/gpt-oss-20b'},keyConfiguredByProvider:{deepseek:true,groq:true}}});
-      const authPath=join(data,'pi','auth.json');
       expect(JSON.parse(await readFile(authPath,'utf8'))).toMatchObject({deepseek:{key:deepseekKey},groq:{key:groqKey}});
       const {model}=await configuredModel(join(data,'pi'),{provider:'groq',model:'openai/gpt-oss-20b'});
       expect(model).toMatchObject({provider:'groq',baseUrl:'https://api.groq.com/openai/v1'});
       expect(await (await save(2,'deepseek','deepseek-flash')).json()).toMatchObject({ok:true});
       expect(JSON.parse(await readFile(authPath,'utf8'))).toMatchObject({deepseek:{key:deepseekKey},groq:{key:groqKey}});
       for(const response of [saved,await (await request('/api/query',{type:'settings.get'})).text(),await (await request('/api/query',{type:'backend.state'})).text(),JSON.stringify(app.store.objects('receipt'))]){
-        expect(response).not.toContain(deepseekKey);expect(response).not.toContain(groqKey);
+        expect(response).not.toContain(deepseekKey);expect(response).not.toContain(groqKey);expect(response).not.toContain(draftKey);
       }
     }finally{
       await service.close();
