@@ -1,9 +1,10 @@
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { TeachingBackend } from '../src/application/backend.ts';
 import { startBackendServer } from '../src/web/server.ts';
+import { configuredModel } from '../src/adapters/pi-model.ts';
 
 describe('同源教学页面',()=>{
   it('只公开白名单静态资源，API 和本地目录选择仍需要同源认证',async()=>{
@@ -32,7 +33,26 @@ describe('同源教学页面',()=>{
       expect(app.scheduler.list()).toHaveLength(0);
       for(let i=0;i<2;i++){
         const result=await (await request('/api/command',{type:'settings.test',confirm:true})).json();expect(result.ok).toBe(true);
-        await app.scheduler.idle();expect(app.scheduler.list().find(t=>t.id===result.data.id)?.status).toBe('failed'); // No configured model: never contacts a provider.
+        await app.scheduler.idle();expect(app.scheduler.list().find(t=>t.id===result.data.id)).toMatchObject({status:'failed',result:{ok:false,error:{message:'请先选择模型并保存设置。'}}}); // No configured model: never contacts a provider.
+      }
+      const groqModels=await (await request('/api/query',{type:'settings.models',provider:'groq'})).json();
+      expect(groqModels).toMatchObject({ok:true,data:expect.arrayContaining([expect.objectContaining({id:'openai/gpt-oss-20b'})])});
+      expect(groqModels.data.some((model:{id:string})=>model.id.startsWith('deepseek'))).toBe(false);
+      const save=(expectedRevision:number,provider:string,model:string,apiKey?:string,apiKeyProvider=provider)=>request('/api/command',{type:'settings.update',expectedRevision,patch:{model:{provider,model}},...(apiKey?{apiKey,apiKeyProvider}:{})});
+      const deepseekKey='fixture-deepseek-not-real',groqKey='fixture-groq-not-real';
+      expect(await (await save(0,'deepseek','deepseek-flash',deepseekKey)).json()).toMatchObject({ok:true,data:{keyConfiguredByProvider:{deepseek:true,groq:false}}});
+      expect(await (await save(1,'groq','openai/gpt-oss-20b',groqKey,'deepseek')).json()).toMatchObject({ok:false,error:{code:'INVALID_INPUT'}});
+      expect(await (await save(1,'groq','deepseek-flash',groqKey)).json()).toMatchObject({ok:false,error:{code:'MODEL_NOT_CONFIGURED'}});
+      const saved=await (await save(1,'groq','openai/gpt-oss-20b',groqKey)).text();
+      expect(JSON.parse(saved)).toMatchObject({ok:true,data:{model:{provider:'groq',model:'openai/gpt-oss-20b'},keyConfiguredByProvider:{deepseek:true,groq:true}}});
+      const authPath=join(data,'pi','auth.json');
+      expect(JSON.parse(await readFile(authPath,'utf8'))).toMatchObject({deepseek:{key:deepseekKey},groq:{key:groqKey}});
+      const {model}=await configuredModel(join(data,'pi'),{provider:'groq',model:'openai/gpt-oss-20b'});
+      expect(model).toMatchObject({provider:'groq',baseUrl:'https://api.groq.com/openai/v1'});
+      expect(await (await save(2,'deepseek','deepseek-flash')).json()).toMatchObject({ok:true});
+      expect(JSON.parse(await readFile(authPath,'utf8'))).toMatchObject({deepseek:{key:deepseekKey},groq:{key:groqKey}});
+      for(const response of [saved,await (await request('/api/query',{type:'settings.get'})).text(),await (await request('/api/query',{type:'backend.state'})).text(),JSON.stringify(app.store.objects('receipt'))]){
+        expect(response).not.toContain(deepseekKey);expect(response).not.toContain(groqKey);
       }
     }finally{
       await service.close();

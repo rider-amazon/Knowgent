@@ -211,15 +211,60 @@ function renderPreview(container,tab){
 }
 function applyTheme(value){document.documentElement.dataset.theme=value??'system';}
 async function showSettings(){
-  if(!connected){showConnect();return;}const [view,models]=await Promise.all([query({type:'settings.get'}),query({type:'settings.models'}).catch(()=>[])]);settings=view;
+  if(!connected){showConnect();return;}settings=await query({type:'settings.get'});
+  const labels={deepseek:'DeepSeek',groq:'Groq'};
+  const provider=el('select',{'aria-label':'模型供应商'},Object.entries(labels).map(([value,label])=>el('option',{value},label)));
+  provider.value=settings.model?.provider==='groq'?'groq':'deepseek';
   const theme=el('select',{'aria-label':'主题'},[['system','跟随系统'],['light','浅色'],['dark','深色']].map(([value,label])=>el('option',{value,selected:value===settings.theme},label)));
-  const concurrency=el('input',{type:'number',min:1,max:16,value:settings.concurrency,'aria-label':'最大并发请求'}),model=models.length?el('select',{'aria-label':'DeepSeek 模型 ID'},el('option',{value:''},'保持当前配置'),models.map(m=>el('option',{value:m.id,selected:m.id===settings.model?.model},m.name===m.id?m.id:`${m.name} · ${m.id}`))):el('input',{value:settings.model?.model??'',placeholder:'输入本地目录中的模型 ID','aria-label':'DeepSeek 模型 ID'}),secret=el('input',{type:'password',autocomplete:'off',placeholder:settings.keyConfigured?'已配置，留空不改':'输入 DeepSeek API Key','aria-label':'DeepSeek API Key'}),status=el('p',{class:'muted small'}),grants=el('div',{class:'grant-list'});
-  const saveSettings=async()=>{const patch={theme:theme.value,concurrency:Number(concurrency.value)};if(model.value.trim())patch.model={provider:'deepseek',model:model.value.trim()};settings=await command({type:'settings.update',expectedRevision:settings.revision,patch,...(secret.value?{apiKey:secret.value}:{})});secret.value='';applyTheme(settings.theme);status.textContent='设置已保存。';};
-  const test=btn('测试模型连接',act(async()=>{if(!await confirmActionAfterSettings('测试会向已保存的模型发出一次请求，可能产生费用。'))return;const task=await command({type:'settings.test',confirm:true});rememberTask(task);settingsTaskView?.();status.textContent=`已加入连接测试队列 · ${task.id.slice(0,8)}`;}));
-  const taskResults=()=>[...tasks.values()].filter(t=>t.sessionId==='$connection-test').slice(-3).map(t=>el('p',{class:'small'},`${taskText[t.status]}${t.result?.data?.connected?' · 连接成功':''}${t.result?.error?' · '+(t.result.error.message??t.result.error):''}`));
-  const resultList=el('div',{'aria-live':'polite'},taskResults());const update=()=>resultList.replaceChildren(...taskResults());settingsTaskView=update;
-  const dlg=modal('设置',el('div',{class:'form-stack'},field('主题',theme),field('最大并发请求',concurrency),field('DeepSeek 模型 ID',model),field('DeepSeek API Key',secret),status,el('div',{class:'settings-tests'},test,resultList),el('h3',{},'已授权文件'),grants),[btn('关闭',()=>dlg.close()),btn('保存设置',act(saveSettings),'primary')],()=>{secret.value='';if(settingsTaskView===update)settingsTaskView=undefined;});
-  function confirmActionAfterSettings(text){const answer=el('div',{class:'inline-confirm'},el('p',{},text));return new Promise(resolve=>{answer.append(btn('取消',()=>{answer.remove();resolve(false);}),btn('明确发起测试',()=>{answer.remove();resolve(true);},'primary'));status.after(answer);});}
+  const concurrency=el('input',{type:'number',min:1,max:16,value:settings.concurrency,'aria-label':'最大并发请求'});
+  const model=el('select',{'aria-label':'模型 ID'}),secret=el('input',{type:'password',autocomplete:'off','aria-label':'API Key'});
+  const secretLabel=field('API Key',secret),status=el('p',{class:'muted small'}),grants=el('div',{class:'grant-list'});
+  const resultLine=el('p',{class:'settings-test-result small',role:'status','aria-label':'最新连接测试结果'});
+  let loading=false,saving=false,pending=false,catalogVersion=0,cancelConfirmation,testError='';
+  const latest=()=>[...tasks.values()].filter(t=>t.sessionId==='$connection-test').at(-1);
+  const matchesSaved=()=>model.value&&settings.model?.provider===provider.value&&settings.model.model===model.value&&!secret.value.trim();
+  const refreshControls=()=>{test.disabled=loading||saving||pending||!matchesSaved()||['queued','running'].includes(latest()?.status);saveButton.disabled=loading||saving;};
+  const update=()=>{
+    const task=latest(),error=task?.result?.error,selection=task?.model;
+    const message=testError||(!task?'尚未测试连接。':[
+      task.result?.data?.connected?'连接成功':taskText[task.status],
+      selection?`${labels[selection.provider]??selection.provider} · ${selection.model}`:'',
+      typeof error==='string'?error:error?.message,
+    ].filter(Boolean).join(' · '));
+    resultLine.textContent=message;resultLine.title=message;refreshControls();
+  };
+  function showKeyState(){const label=labels[provider.value];secretLabel.firstElementChild.textContent=`${label} API Key`;secret.setAttribute('aria-label',`${label} API Key`);secret.placeholder=settings.keyConfiguredByProvider?.[provider.value]?'已配置，留空不改':`输入 ${label} API Key`;}
+  function showSaved(){const selection=settings.model;status.textContent=selection?`当前已保存：${labels[selection.provider]??selection.provider} · ${selection.model}`:'尚未配置模型，请选择后保存。';}
+  async function loadModels(){
+    const selectedProvider=provider.value,version=++catalogVersion;loading=true;showKeyState();model.replaceChildren(el('option',{value:''},'正在读取模型…'));model.disabled=true;refreshControls();
+    try{
+      const list=await query({type:'settings.models',provider:selectedProvider});if(version!==catalogVersion)return;
+      model.replaceChildren(el('option',{value:''},list.length?'请选择模型':'本地目录没有可用模型'),...list.map(m=>el('option',{value:m.id},m.name===m.id?m.id:`${m.name} · ${m.id}`)));
+      if(settings.model?.provider===selectedProvider&&list.some(m=>m.id===settings.model.model))model.value=settings.model.model;
+      else if(settings.model?.provider===selectedProvider&&settings.model.model)status.textContent='已保存的模型不在本地目录，请重新选择。';
+    }catch{if(version===catalogVersion){model.replaceChildren(el('option',{value:''},'模型目录读取失败'));status.textContent='无法读取模型目录，请重新打开设置。';}}
+    finally{if(version===catalogVersion){loading=false;model.disabled=false;refreshControls();}}
+  }
+  const saveButton=btn('保存设置',act(async()=>{
+    const apiKey=secret.value.trim(),selectedProvider=provider.value;
+    if(!model.value&&(apiKey||(settings.model&&settings.model.provider!==selectedProvider)))throw new Error('请先选择该供应商的模型。');
+    const patch={theme:theme.value,concurrency:Number(concurrency.value),...(model.value?{model:{provider:selectedProvider,model:model.value}}:{})};
+    saving=true;provider.disabled=model.disabled=secret.disabled=true;refreshControls();
+    try{settings=await command({type:'settings.update',expectedRevision:settings.revision,patch,...(apiKey?{apiKey,apiKeyProvider:selectedProvider}:{})});secret.value='';applyTheme(settings.theme);showKeyState();showSaved();}
+    finally{saving=false;provider.disabled=model.disabled=secret.disabled=false;refreshControls();}
+  }),'primary');
+  const test=btn('测试模型连接',act(async()=>{
+    const selection=settings.model;pending=true;refreshControls();
+    try{
+      if(!await confirmActionAfterSettings(`将向 ${labels[selection.provider]} 的 ${selection.model} 发出一次请求，可能产生费用。`))return;
+      if(!matchesSaved()||settings.model!==selection)throw new Error('配置已变更，请保存后重新发起测试。');
+      testError='';const task=await command({type:'settings.test',confirm:true});rememberTask(task);
+    }catch(error){testError=error.message;}finally{pending=false;update();}
+  }));
+  const dlg=modal('设置',el('div',{class:'form-stack'},field('主题',theme),field('最大并发请求',concurrency),field('模型供应商',provider),field('模型 ID',model),secretLabel,status,el('div',{class:'settings-tests'},test,resultLine),el('h3',{},'已授权文件'),grants),[btn('关闭',()=>dlg.close()),saveButton],()=>{secret.value='';cancelConfirmation?.();if(settingsTaskView===update)settingsTaskView=undefined;});
+  function confirmActionAfterSettings(text){const answer=el('div',{class:'inline-confirm'},el('p',{},text));return new Promise(resolve=>{const done=ok=>{answer.remove();cancelConfirmation=undefined;resolve(ok);};cancelConfirmation=()=>done(false);answer.append(btn('取消',()=>done(false)),btn('明确发起测试',()=>done(true),'primary'));resultLine.after(answer);});}
+  provider.onchange=()=>{secret.value='';showSaved();void loadModels();};model.onchange=secret.oninput=refreshControls;
+  settingsTaskView=update;showSaved();update();void loadModels();
   await Promise.allSettled([...sessions.values()].filter(s=>courses.get(s.courseId)?.workspace).map(async s=>{for(const grant of await query({type:'file.grants',sessionId:s.id})){const row=el('div',{class:'grant-row'},el('span',{},`${courses.get(s.courseId)?.title} · ${name(s)} · ${grant.path}`));row.append(ib('close','撤销文件授权',act(async()=>{await command({type:'file.revoke',sessionId:s.id,path:grant.path});row.remove();notice('已撤销授权。');})));grants.append(row);}}));
   if(!grants.childNodes.length)grants.append(el('p',{class:'muted small'},'没有已保存的授权。'));
 }
@@ -263,7 +308,7 @@ async function refreshVisible(){await Promise.allSettled([...new Set([activeSess
 async function connect(token){
   controller?.abort();setToken(token);const state=await query({type:'backend.state',after:0});const saved=read(key,null);
   if(instance!==state.instanceId){graphCleanup?.();previewCleanup?.();ui=saved?.instance===state.instanceId?{...empty(),...saved.ui}:empty();instance=state.instanceId;sequence=0;tasks.clear();partials.clear();histories.clear();panes.clear();renderedTab='';}
-  for(const event of state.events)receive(event,true);for(const task of state.tasks)rememberTask(task);sequence=state.sequence;
+  for(const task of state.tasks)rememberTask(task);for(const event of state.events)receive(event,true);sequence=state.sequence;
   setConnection(true,'本地已连接');sessionStorage.setItem('teacher-local-token',token);settings=await query({type:'settings.get'});applyTheme(settings.theme);
   await refreshCatalog();renderAll(true);await refreshVisible();app.setAttribute('aria-busy','false');save();
   controller=new AbortController();void stream(controller);
@@ -274,7 +319,7 @@ async function stream(owner){
     try{await consumeEvents(sequence,owner.signal,async(type,value)=>{
       if(type==='snapshot'){
         const state=value.data;if(!state||state.instanceId!==instance){owner.abort();setConnection(false,'后端已重启');showConnect();return;}
-        if(state.gap)partials.clear();for(const event of state.events)receive(event,true);sequence=state.sequence;for(const t of state.tasks)rememberTask(t);setConnection(true,'本地已连接');await refreshCatalog();await refreshVisible();
+        if(state.gap)partials.clear();for(const t of state.tasks)rememberTask(t);for(const event of state.events)receive(event,true);sequence=state.sequence;settingsTaskView?.();setConnection(true,'本地已连接');await refreshCatalog();await refreshVisible();
       }else receive(value);
     });}catch(error){if(owner.signal.aborted)break;if(error.code==='AUTH'){setConnection(false,'连接已失效');showConnect();break;}}
     if(owner.signal.aborted)break;setConnection(false,'连接中断 · 正在重连');await new Promise(r=>setTimeout(r,1250));

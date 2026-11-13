@@ -61,7 +61,10 @@ export class TeachingBackend {
   }
   private card(type:string,data:{sessionId:string;courseId:string;[key:string]:unknown}){const card={id:randomUUID(),type,...data};this.store.put('card',card.id,data.courseId,card);this.publish('card.created',{card,...data});return card;}
   private async run(task:Task):Promise<unknown> {
-    if(task.command.type==='settings.test')return {ok:true,data:await this.settings.test(task.model)};
+    if(task.command.type==='settings.test'){
+      try{return {ok:true,data:await this.settings.test(task.model)};}
+      catch(error){return {ok:false,error:{message:error instanceof ApplicationError?error.message:'连接测试失败，请检查密钥、模型权限或网络。'}};}
+    }
     if(task.command.type==='route.generate'){this.session(task.sessionId);const route=await this.planning.generate(task.courseId,Number(task.command.expectedRevision),new PiCoursePlanner(join(this.root,'pi'),task.model));this.card('route',{sessionId:task.sessionId,courseId:task.courseId,target:'legacy-draft',revision:route.revision,title:route.title,nodeCount:route.nodes.length});return {ok:true,data:{route}};}
     this.session(task.sessionId);
     if(task.command.type==='report.review'){const report=this.store.reports(task.courseId).find(r=>r.id===task.command.reportId);if(report&&report.status!=='pending')return {ok:true,data:{kind:'report',report}};}
@@ -118,7 +121,7 @@ export class TeachingBackend {
       case 'task.retry':{const t=this.scheduler.list().find(t=>t.id===c.taskId);if(!t||!['failed','interrupted','stopped'].includes(t.status))throw new ApplicationError('CONFLICT','仅失败或已停止任务可手动重试。');if(t.command.type!=='settings.test')this.session(t.sessionId);const next=this.scheduler.enqueue(t.sessionId,t.courseId,{...t.command,requestId:c.requestId},this.settings.get().model);return next;}
       case 'file.authorize':return this.files.authorize(c.sessionId,c.path,c.confirmExternal??false);
       case 'file.revoke':this.files.revoke(c.sessionId,c.path);return {revoked:true};
-      case 'settings.update':{const value=await this.settings.update(c.expectedRevision,c.patch,c.apiKey);this.scheduler.setLimit(value.concurrency);this.runtime.defaultSelection(value.model);return this.settings.view();}
+      case 'settings.update':{const value=await this.settings.update(c.expectedRevision,c.patch,c.apiKey,c.apiKeyProvider);this.scheduler.setLimit(value.concurrency);this.runtime.defaultSelection(value.model);return this.settings.view();}
       case 'settings.test':{
         const id='$connection-test',tests=this.scheduler.list().filter(t=>t.sessionId===id);
         const existing=tests.find(t=>t.command.requestId===c.requestId||t.status==='running'||t.status==='queued');if(existing)return existing;
@@ -152,7 +155,7 @@ export class TeachingBackend {
         case 'route.diff':{const proposal=this.revisions.get(c.courseId,'proposal'),formal=this.store.route(c.courseId),canvas=proposal?.history[proposal.cursor];const before=formal?.nodes??[],after=canvas?.nodes??[];data={formal,proposal:canvas,status:proposal?.status,revision:proposal?.revision,added:after.filter(n=>!before.some(b=>b.id===n.id)),removed:before.filter(n=>!after.some(a=>a.id===n.id)),changed:after.filter(n=>{const b=before.find(b=>b.id===n.id);return b&&(b.title!==n.title||b.goal!==n.goal||JSON.stringify(b.criteria)!==JSON.stringify(n.criteria));}),orderChanged:JSON.stringify(before.map(n=>n.id))!==JSON.stringify(after.map(n=>n.id))};break;}
         case 'task.list':data=this.scheduler.list().filter(t=>!c.sessionId||t.sessionId===c.sessionId);break;
         case 'settings.get':data=await this.settings.view();break;
-        case 'settings.models':data=await this.settings.models();break;
+        case 'settings.models':data=await this.settings.models(c.provider);break;
         case 'file.grants':data=this.files.grants(c.sessionId);break;
         case 'card.list':data=this.store.objects<{sessionId:string}>('card').filter(card=>card.sessionId===c.sessionId);break;
         case 'file.read':data=await this.files.read(c.sessionId,c.path);break;
