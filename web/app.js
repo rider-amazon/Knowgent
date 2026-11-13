@@ -1,0 +1,290 @@
+import { query,command,setToken,consumeEvents } from './api.js';
+import { el,icon,ib,btn,badge,field,modal,confirmAction,notice,act } from './dom.js';
+import { markdown,bytes,pdfPreview } from './content.js';
+import { routeView,openProposalDecision } from './canvas.js';
+
+const read=(key,fallback)=>{try{return JSON.parse(localStorage.getItem(key))??fallback;}catch{return fallback;}};
+const store=(key,value)=>{try{localStorage.setItem(key,JSON.stringify(value));}catch{/* storage can be disabled */}};
+const key='teacher-workbench-v1';
+const empty=()=>({course:null,nav:'chat',tabs:[{id:'slot-0',type:'session',sessionId:null}],active:'slot-0',slot:'slot-0',side:[],sideActive:null,sideOpen:false,leftOpen:true,narrowLeft:false,narrowSide:false,width:270,sideWidth:350,recent:{},drafts:{},collapsed:{},sources:{}});
+let ui=empty(),instance=null,sequence=0,controller,connected=false,settings,streaming,refreshTimer;
+const courses=new Map(),sessions=new Map(),histories=new Map(),tasks=new Map(),partials=new Map(),courseRoutes=new Map(),reports=new Map(),detailsVersion=new Map();
+const panes=new Map();let graphCleanup,previewCleanup,renderedTab='',navVersion=0,refreshChain=Promise.resolve();
+let settingsTaskView;
+const narrow=matchMedia('(max-width: 1000px)');
+const app=document.querySelector('#app');
+const rail=el('nav',{class:'rail','aria-label':'主要导航'}),left=el('aside',{class:'sidebar','aria-label':'教学和资料'}),main=el('main',{id:'main',class:'main',tabindex:'-1'}),right=el('aside',{class:'side','aria-label':'侧聊区'});
+const tabsEl=el('div',{class:'tabs main-tabs',role:'tablist','aria-label':'主区标签'}),body=el('div',{class:'main-body'}),connection=el('span',{class:'connection',role:'status'},'未连接');
+const shellHead=el('header',{class:'topbar'},el('div',{class:'top-crumb'},ib('left','展开或收起左侧栏',()=>{if(narrow.matches){ui.narrowLeft=!ui.narrowLeft;if(ui.narrowLeft)ui.narrowSide=false;}else ui.leftOpen=!ui.leftOpen;renderShell();save();}),el('span',{class:'brand-name'},'Teacher Agent'),el('span',{class:'top-divider'}),el('span',{class:'top-label'},'本地教学工作台')),el('div',{class:'top-status'},connection,ib('panel','展开或收起侧聊区',toggleSide)));
+const leftGrip=grip('left'),rightGrip=grip('right');
+app.append(shellHead,rail,left,leftGrip,main,rightGrip,right);main.append(tabsEl,body);
+const save=()=>{if(instance)store(key,{instance,ui});};
+const setConnection=(ok,label)=>{connected=ok;connection.textContent=label;connection.classList.toggle('online',ok);};
+const activeTab=()=>ui.tabs.find(t=>t.id===ui.active);
+const activeSession=()=>sessions.get(activeTab()?.sessionId);
+const sideSession=()=>sessions.get(ui.sideActive);
+const taskFor=id=>[...tasks.values()].filter(t=>t.sessionId===id);
+const timeLabel=value=>value?new Date(value).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}):'早期会话';
+const roleText={main:'主教学',teacher:'节点教学',side:'侧聊'};
+const taskText={queued:'排队中',running:'生成中',paused:'已暂停',failed:'失败',stopped:'已停止',interrupted:'已中断',succeeded:'已完成',cancelled:'已取消'};
+const reportText={pending:'报告已保存 · 待审查',merged:'审查通过 · 已合并',rejected:'审查拒绝 · 未写入',conflict:'版本冲突 · 未写入'};
+const moving=t=>['queued','running','paused'].includes(t.status);
+
+function grip(which){
+  const handle=el('div',{class:'grip',role:'separator','aria-orientation':'vertical','aria-label':which==='left'?'调整左栏宽度':'调整侧聊宽度',tabindex:0});
+  const resize=delta=>{const prop=which==='left'?'width':'sideWidth';ui[prop]=Math.min(which==='left'?430:520,Math.max(which==='left'?185:250,ui[prop]+delta*(which==='left'?1:-1)));applyWidths();};
+  handle.onpointerdown=e=>{let x=e.clientX;handle.setPointerCapture(e.pointerId);handle.onpointermove=ev=>{resize(ev.clientX-x);x=ev.clientX;};handle.onlostpointercapture=()=>{handle.onpointermove=null;save();};};
+  handle.onkeydown=e=>{if(!['ArrowLeft','ArrowRight'].includes(e.key))return;e.preventDefault();resize(e.key==='ArrowLeft'?-16:16);save();};return handle;
+}
+function applyWidths(){app.style.setProperty('--left-width',`${ui.width}px`);app.style.setProperty('--right-width',`${ui.sideWidth}px`);}
+function renderShell(){applyWidths();const showLeft=narrow.matches?ui.narrowLeft:ui.leftOpen,showSide=narrow.matches?ui.narrowSide:ui.sideOpen;app.classList.toggle('hide-left',!showLeft);app.classList.toggle('hide-side',!showSide);leftGrip.hidden=!showLeft;rightGrip.hidden=!showSide;}
+function toggleSide(){if(narrow.matches){ui.narrowSide=!ui.narrowSide;if(ui.narrowSide)ui.narrowLeft=false;}else ui.sideOpen=!ui.sideOpen;renderSide();renderShell();save();}
+narrow.addEventListener('change',renderShell);
+function name(s){if(!s)return '会话';const c=courses.get(s.courseId);if(s.role==='main')return '主教学';if(s.role==='side')return '侧聊';return (courseRoutes.get(s.courseId)?.nodes??[]).find(n=>n.id===s.nodeId)?.title??s.nodeId??c?.title??'节点教学';}
+const recent=(a,b)=>((ui.recent[b.id]??Date.parse(b.lastUsedAt??b.clonedAt??'')??0)||0)-((ui.recent[a.id]??Date.parse(a.lastUsedAt??a.clonedAt??'')??0)||0);
+function touch(s){ui.recent[s.id]=Date.now();}
+function taskStatus(id){const list=taskFor(id);return list.find(t=>t.status==='running')?.status??list.find(t=>t.status==='queued')?.status??list.find(t=>t.status==='paused')?.status;}
+function setNav(nav){ui.nav=nav;if(narrow.matches){ui.narrowLeft=true;ui.narrowSide=false;}else ui.leftOpen=true;renderRail();renderLeft();renderShell();save();}
+function renderRail(){
+  const nav=(glyph,label,active,fn)=>ib(glyph,label,fn,{class:`rail-button${active?' active':''}`,'aria-pressed':active?'true':'false'});
+  rail.replaceChildren(el('div',{class:'rail-brand',title:'Teacher Agent'},icon('logo',22)),ib('plus','新建教学',act(createTeaching),{class:'rail-button create'}),el('div',{class:'rail-divider'}),nav('chat','教学会话',ui.nav==='chat',()=>setNav('chat')),nav('files','工作区文件',ui.nav==='files',()=>setNav('files')),nav('graph','教学节点图',activeTab()?.type==='route',()=>ui.course?openRoute(ui.course,'formal'):notice('先从左侧选择一项教学。')),el('div',{class:'rail-spacer'}),nav('gear','设置',false,act(showSettings)));
+}
+function selectCourse(id){ui.course=id;renderLeft();renderTabs();save();}
+function renderLeft(){
+  const version=++navVersion;
+  if(ui.nav==='files'){
+    const picker=el('select',{'aria-label':'选择文件所属教学',onchange:e=>selectCourse(e.target.value)},el('option',{value:''},'选择一项教学'),[...courses.values()].map(c=>el('option',{value:c.id,selected:c.id===ui.course},c.title)));
+    picker.value=ui.course??'';const tree=el('div',{class:'sidebar-scroll file-tree'},el('p',{class:'muted small'},'载入资料…'));
+    left.replaceChildren(el('div',{class:'section-head'},el('div',{},el('p',{class:'eyebrow'},'工作区'),el('h2',{},'文件'))),el('div',{class:'course-picker'},picker),tree);
+    const c=courses.get(ui.course);if(!c?.workspace)tree.replaceChildren(el('p',{class:'muted small'},'该教学尚未绑定本地文件夹。'));else loadTree(c.id,'',tree,version);return;
+  }
+  const scroll=el('div',{class:'sidebar-scroll'});
+  const sorted=[...courses.values()].sort((a,b)=>Math.max(0,...[...sessions.values()].filter(s=>s.courseId===b.id).map(s=>ui.recent[s.id]??0))-Math.max(0,...[...sessions.values()].filter(s=>s.courseId===a.id).map(s=>ui.recent[s.id]??0)));
+  for(const c of sorted){
+    const open=!ui.collapsed[c.id];const group=el('section',{class:`course-group${ui.course===c.id?' current':''}`});
+    const courseSessions=[...sessions.values()].filter(s=>s.courseId===c.id),official=courseSessions.filter(s=>s.role!=='side').sort(recent);
+    const groupTitle=el('button',{class:'course-title',type:'button','aria-expanded':open?'true':'false',onclick:()=>{ui.collapsed[c.id]=open;selectCourse(c.id);}},icon(open?'down':'right',14),el('span',{},c.title));
+    group.append(el('div',{class:'course-row'},groupTitle,ib('more',`${c.title}：教学操作`,()=>courseActions(c),{class:'icon-button row-action'})));
+    if(open){
+      for(const s of official){
+        const children=courseSessions.filter(x=>x.sourceSessionId===s.id).sort(recent),expanded=!!ui.sources[s.id];
+        group.append(el('div',{class:'session-row'},children.length?ib(expanded?'down':'right',`${expanded?'收起':'展开'} ${name(s)} 的侧聊`,()=>{ui.sources[s.id]=!expanded;renderLeft();save();},{class:'icon-button tree-toggle'}):el('span',{class:'tree-spacer'}),sessionRow(s)));
+        if(expanded)for(const child of children)group.append(el('div',{class:'session-row nested'},sessionRow(child),ib('trash','删除此侧聊',act(()=>deleteSide(child)),{class:'icon-button row-action'})));
+      }
+      if(!official.length)group.append(el('button',{type:'button',class:'session-link open-main',onclick:act(async()=>openSession((await command({type:'session.open-main',courseId:c.id})).session))},icon('plus',14),'打开主教学'));
+    }
+    scroll.append(group);
+  }
+  if(!sorted.length)scroll.append(el('p',{class:'muted small empty-list'},connected?'还没有教学。从左侧加号开始。':'连接后显示本地教学。'));
+  left.replaceChildren(el('div',{class:'section-head'},el('div',{},el('p',{class:'eyebrow'},'工作台'),el('h2',{},'教学')),ib('plus','新建教学',act(createTeaching))),scroll,el('div',{class:'sidebar-foot'},el('span',{class:'foot-dot'}),'保存在本机'));
+}
+function sessionRow(s){const status=taskStatus(s.id);const active=s.role==='side'?ui.sideActive===s.id:activeSession()?.id===s.id;return el('button',{type:'button',class:`session-link${active?' selected':''}`,title:`${name(s)} · ${timeLabel(s.lastUsedAt??s.clonedAt)}`,onclick:()=>s.role==='side'?openSide(s):openSession(s)},icon(s.role==='side'?'branch':s.role==='main'?'chat':'file',15),el('span',{},name(s)),status?el('i',{class:`run-dot ${status}`,title:taskText[status],'aria-label':taskText[status]}):null);}
+function courseActions(c){const dlg=modal(c.title,el('div',{class:'action-list'},btn('查看节点图',()=>{dlg.close();openRoute(c.id,'formal');}),btn('查看课程文件',()=>{dlg.close();ui.course=c.id;setNav('files');}),btn('删除整个教学',act(async()=>{dlg.close();if(!await confirmAction('永久删除教学？',`将删除「${c.title}」的会话、报告和学习记录，不会删除工作区原始文件。`,'永久删除','danger'))return;await command({type:'teaching.delete',courseId:c.id,confirm:true});removeLocal(c.id);await refreshCatalog();notice('教学已删除');}),'danger')));}
+function removeLocal(courseId,sessionId){
+  const ids=new Set(sessionId?[sessionId]:[...sessions.values()].filter(s=>s.courseId===courseId).map(s=>s.id));
+  for(const id of ids){sessions.delete(id);histories.delete(id);partials.delete(id);panes.delete(id);delete ui.drafts[id];delete ui.recent[id];delete ui.sources[id];}
+  for(const [id,task] of tasks)if(ids.has(task.sessionId)||(!sessionId&&task.courseId===courseId))tasks.delete(id);
+  ui.tabs=ui.tabs.filter(t=>!ids.has(t.sessionId)&&(sessionId||t.courseId!==courseId));ui.side=ui.side.filter(id=>!ids.has(id));if(!ui.side.includes(ui.sideActive))ui.sideActive=ui.side.at(-1)??null;
+  if(!sessionId){courses.delete(courseId);courseRoutes.delete(courseId);reports.delete(courseId);if(ui.course===courseId)ui.course=null;}
+  repairTabs();renderAll(true);save();
+}
+async function deleteSide(s){if(!await confirmAction('永久删除侧聊？',`「${courses.get(s.courseId)?.title??'教学'}」中的该侧聊及其历史会被删除。来源会话不受影响。`,'永久删除','danger'))return;await command({type:'side.delete',sessionId:s.id,confirm:true});removeLocal(s.courseId,s.id);notice('侧聊已删除');}
+async function createTeaching(){
+  if(!connected){showConnect();return;}
+  const path=el('input',{placeholder:'例如 D:\\学习资料','aria-label':'工作区绝对路径'}),title=el('input',{placeholder:'例如 Python 循环入门','aria-label':'教学名称'}),folders=el('div',{class:'folder-list'});let chosen='';
+  async function browse(target){const data=await query({type:'workspace.browse',...(target?{path:target}:{})});if(!dlg.open)return;chosen=data.path;path.value=chosen;folders.replaceChildren(...[data.parent?btn('返回上级',act(()=>browse(data.parent))):null,...data.directories.map(d=>el('button',{type:'button',class:'folder-item',onclick:act(()=>browse(d.path))},icon('files',16),d.name))].filter(Boolean));}
+  const submit=btn('创建并进入主教学',act(async()=>{if(!title.value.trim()||!path.value.trim())throw new Error('请填写教学名称并选择文件夹。');submit.disabled=true;try{const {session}=await command({type:'teaching.create',title:title.value.trim(),workspace:path.value.trim()});dlg.close();await refreshCatalog();openSession(session);}finally{submit.disabled=false;}}),'primary');
+  const dlg=modal('新建教学',el('div',{class:'form-stack'},el('p',{class:'muted'},'绑定一个本地资料目录。创建后在主教学对话中说明你的目标。'),field('工作区',el('div',{class:'inline-field'},path,btn('打开目录',act(()=>browse(path.value.trim()))))),folders,field('教学名称',title)),[btn('取消',()=>dlg.close()),submit]);
+  const workspace=courses.get(ui.course)?.workspace;if(workspace)await browse(workspace).catch(error=>notice(error.message,true));else folders.append(el('p',{class:'muted small'},'输入路径后点击「打开目录」来选择文件夹。'));
+}
+function repairTabs(){if(!ui.tabs.some(t=>t.type==='session'))ui.tabs.unshift({id:'slot-0',type:'session',sessionId:null});if(!ui.tabs.some(t=>t.id===ui.slot&&t.type==='session'))ui.slot=ui.tabs.find(t=>t.type==='session').id;if(!ui.tabs.some(t=>t.id===ui.active))ui.active=ui.slot;}
+function selectTab(id){const tab=ui.tabs.find(t=>t.id===id);if(!tab)return;ui.active=id;if(tab.type==='session'){ui.slot=id;const s=sessions.get(tab.sessionId);if(s){ui.course=s.courseId;touch(s);void loadConversation(s.id).catch(e=>notice(e.message,true));}}else ui.course=tab.courseId;renderAll(true);save();}
+function openSession(s){sessions.set(s.id,s);touch(s);repairTabs();let tab=ui.tabs.find(t=>t.sessionId===s.id);if(!tab){tab=ui.tabs.find(t=>t.id===ui.slot);tab.sessionId=s.id;}selectTab(tab.id);}
+function openRoute(courseId,target){const id=`route:${courseId}:${target}`;if(!ui.tabs.some(t=>t.id===id))ui.tabs.push({id,type:'route',courseId,target});selectTab(id);}
+function openSide(s){sessions.set(s.id,s);touch(s);if(!ui.side.includes(s.id))ui.side.push(s.id);ui.sideActive=s.id;ui.sideOpen=true;ui.narrowSide=true;if(narrow.matches)ui.narrowLeft=false;if(s.sourceSessionId)ui.sources[s.sourceSessionId]=true;renderSide();renderLeft();renderShell();save();void loadConversation(s.id).catch(e=>notice(e.message,true));}
+function closeSide(id){ui.side=ui.side.filter(x=>x!==id);if(ui.sideActive===id)ui.sideActive=ui.side.at(-1)??null;renderSide();save();}
+function closeTab(id){ui.tabs=ui.tabs.filter(t=>t.id!==id);repairTabs();selectTab(ui.active);}
+const tabTitle=t=>t.type==='session'?(t.sessionId?name(sessions.get(t.sessionId)):'新会话'):t.type==='file'?t.path.split(/[\\/]/).at(-1):t.target==='formal'?'正式路线':t.target==='proposal'?'修订提案':'路线草案';
+function tabItem(label,glyph,active,select,close){return el('div',{class:`tab${active?' selected':''}`},el('button',{type:'button',class:'tab-label',role:'tab','aria-selected':active?'true':'false',onclick:select,title:label},icon(glyph,15),el('span',{},label)),ib('close',`关闭标签：${label}`,close,{class:'icon-button tab-close'}));}
+function renderTabs(){tabsEl.replaceChildren(...ui.tabs.map(t=>tabItem(tabTitle(t),t.type==='session'?'chat':t.type==='route'?'graph':'file',t.id===ui.active,()=>selectTab(t.id),()=>closeTab(t.id))),ib('plus','新增会话标签槽',()=>{const id=`slot-${crypto.randomUUID()}`;ui.tabs.push({id,type:'session',sessionId:null});selectTab(id);},{class:'icon-button tab-add'}));}
+function emptyState(title,description,actions=[]){return el('div',{class:'empty-state'},el('div',{class:'empty-mark'},icon('logo',30)),el('p',{class:'eyebrow'},'Teacher Agent'),el('h1',{},title),el('p',{},description),el('div',{class:'empty-actions'},actions));}
+function renderAll(force=false){renderRail();renderLeft();renderTabs();renderMain(force);renderSide();renderShell();}
+function renderMain(force=false){
+  const tab=activeTab(), identity=`${tab?.id}:${tab?.sessionId??''}`;
+  if(!force&&renderedTab===identity)return;renderedTab=identity;graphCleanup?.();previewCleanup?.();graphCleanup=previewCleanup=undefined;body.replaceChildren();
+  if(tab?.type==='route'){graphCleanup=routeView(body,tab,{name:courses.get(tab.courseId)?.title,openSession,startTeacher,refresh:async()=>{await refreshCatalog();for(const s of sessions.values())if(s.courseId===tab.courseId&&s.role==='main'&&histories.has(s.id))void loadConversation(s.id).catch(()=>{});},confirm:confirmAction});return;}
+  if(tab?.type==='file'){previewCleanup=renderPreview(body,tab);return;}
+  const s=sessions.get(tab?.sessionId);
+  if(s){body.append(conversation(s));return;}
+  body.append(emptyState(connected?'开始一段新的学习':'连接本地教学工作台',connected?'新建教学，或从左侧打开已保存的会话。每项教学的路线、进度和侧聊都独立保留。':'使用启动终端显示的本进程令牌，连接本机教学服务。',[btn(connected?'新建教学':'连接后端',act(connected?createTeaching:showConnect),'primary')]));
+}
+function renderSide(){
+  const current=sideSession();
+  right.replaceChildren(el('div',{class:'side-head'},el('div',{},el('p',{class:'eyebrow'},'独立上下文'),el('h2',{},'侧聊')),ib('panel','收起侧聊区',toggleSide)),el('div',{class:'tabs side-tabs',role:'tablist','aria-label':'侧聊标签'},ui.side.map(id=>{const s=sessions.get(id);return s?tabItem(`侧聊 · ${name(sessions.get(s.sourceSessionId))}`,'branch',id===ui.sideActive,()=>openSide(s),()=>closeSide(id)):null;})),current?conversation(current,true):el('div',{class:'side-empty'},icon('branch',26),el('p',{},'从主教学或节点教学创建侧聊，也可以从左侧重新打开已保留的侧聊。')));
+}
+function conversation(s,side=false){
+  const current=panes.get(s.id);if(current?.root.isConnected)return current.root;
+  const c=courses.get(s.courseId),messages=el('div',{class:'messages',role:'log','aria-label':'消息记录'}),transcript=el('div',{class:'transcript'},messages),compose=el('div',{class:'compose'}),queue=el('div',{class:'queue'}),attachmentRow=el('div',{class:'attachments'});
+  const info=el('div',{class:'chat-heading'},el('div',{class:'chat-avatar'},icon(side?'branch':s.role==='main'?'logo':'file',20)),el('div',{class:'chat-heading-text'},el('h2',{},side?'独立侧聊':name(s)),el('p',{},side?`${c?.title??'教学'} · 来源：${name(sessions.get(s.sourceSessionId))}`:`${c?.title??'教学'} · ${s.role==='teacher'?`路线 v${s.routeVersion}`:roleText[s.role]}`)));
+  const tools=el('div',{class:'tool-row'},!side&&ib('branch','从当前会话新建侧聊',act(async()=>openSide((await command({type:'session.open-side',sourceSessionId:s.id})).session))),!side&&ib('panel','展开或收起侧聊区',toggleSide),s.role==='teacher'&&ib('finish','结束并提交报告',act(()=>finish(s))),!side&&ib('graph','查看正式路线',()=>openRoute(s.courseId,'formal')),side&&ib('trash','永久删除侧聊',act(()=>deleteSide(s))));
+  const draft=ui.drafts[s.id]??={text:'',files:[]};const input=el('textarea',{rows:2,maxlength:20000,placeholder:side?'在此讨论，不会写入正式教学状态…':'输入学习目标、问题或练习答案…','aria-label':side?'侧聊消息':'教学消息',value:draft.text});
+  input.oninput=()=>{draft.text=input.value;save();};
+  const send=act(async()=>{
+    const text=input.value.trim();if(!text&&!draft.files.length)return;
+    const payload=draft.files.length?{type:'message.attach',sessionId:s.id,text:text||'请读取并讨论这些资料。',files:[...draft.files]}:{type:'message.send',sessionId:s.id,text};
+    const signature=JSON.stringify(payload);const requestId=draft.pending?.signature===signature?draft.pending.id:crypto.randomUUID();draft.pending={signature,id:requestId};save();
+    submit.dataset.sending='true';submit.disabled=true;try{const task=await command({...payload,requestId});rememberTask(task);if(input.value.trim()===text&&JSON.stringify(draft.files)===JSON.stringify(payload.files??[])){input.value='';draft.text='';draft.files=[];delete draft.pending;}touch(s);save();attachments();if(ui.nav==='chat')renderLeft();updateConversation(s.id);}finally{delete submit.dataset.sending;submit.disabled=input.disabled;}
+  });
+  const submit=ib('up','发送消息',send,{class:'icon-button send-button'});
+  input.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();if(!submit.disabled)void send();}};
+  function addPath(path){if(path.trim()&&!draft.files.includes(path.trim())){if(draft.files.length>=10){notice('每条消息最多附加 10 个文件。',true);return;}draft.files.push(path.trim());save();attachments();}}
+  function attachments(){attachmentRow.replaceChildren(...draft.files.map(path=>el('span',{class:'file-chip',title:path},icon('file',13),path.split(/[\\/]/).at(-1),ib('close',`移除附件 ${path}`,()=>{draft.files=draft.files.filter(f=>f!==path);save();attachments();}))));attachmentRow.hidden=!draft.files.length;}
+  const add=ib('clip','添加工作区文件路径',()=>{const text=el('input',{placeholder:'工作区相对路径','aria-label':'附件路径'});const dlg=modal('添加附件',el('div',{class:'form-stack'},el('p',{class:'muted'},'也可从左侧文件树拖入。只有发送后才授权当前会话读取。'),field('路径',text)),[btn('添加',()=>{addPath(text.value);dlg.close();},'primary')]);});
+  const authorize=ib('file','明确授权读取一个文件',act(()=>authorizeFile(s)));
+  const stop=ib('stop','停止当前回复并暂停队列',act(async()=>{await command({type:'run.stop',sessionId:s.id});await refreshTasks();}),{class:'icon-button stop-button'});
+  compose.append(attachmentRow,input,el('div',{class:'compose-toolbar'},el('div',{class:'tool-row'},add,authorize),el('div',{class:'tool-row'},stop,submit)));
+  compose.ondragover=e=>e.preventDefault();compose.ondrop=e=>{e.preventDefault();const path=e.dataTransfer.getData('application/x-teacher-file');if(path){try{const item=JSON.parse(path);if(item.courseId!==s.courseId)throw new Error('请使用当前教学的工作区文件。');addPath(item.path);}catch(error){notice(error.message,true);}}else if(e.dataTransfer.files.length){notice('浏览器不会暴露拖入文件的本机路径；请从工作区文件树拖入，或填写路径。',true);}};
+  const root=el('section',{class:'conversation','aria-label':side?'侧聊会话':'正式会话'},el('header',{class:'chat-head'},info,tools),transcript,el('div',{class:'compose-area'},queue,compose,el('div',{class:'composer-note'},side?'侧聊不会改动正式路线或学习状态':'Enter 发送 · Shift + Enter 换行')));
+  panes.set(s.id,{root,messages,transcript,queue,input,submit,stop,compose});attachments();updateConversation(s.id,true);return root;
+}
+function rememberTask(task){if(!task?.id)return;const previous=tasks.get(task.id);if(!previous||task.revision>=previous.revision)tasks.set(task.id,task);}
+function updateConversation(id,scrollToEnd=false){
+  const pane=panes.get(id),s=sessions.get(id);if(!pane||!s)return;
+  const history=histories.get(id),stored=history?.messages??[],partial=partials.get(id);
+  const atEnd=pane.transcript.scrollHeight-pane.transcript.scrollTop-pane.transcript.clientHeight<100;
+  const rendered=stored.map(msg=>el('article',{class:`message ${msg.role}`},el('div',{class:'message-label'},msg.role==='user'?'你':roleText[s.role],msg.incomplete?badge('未完成','warn'):null),markdown(msg.text)));
+  if(partial&&!stored.some(m=>m.runId===partial.runId&&m.role==='assistant'))rendered.push(el('article',{class:'message assistant live'},el('div',{class:'message-label'},roleText[s.role],badge(partial.done?'同步中':'生成中','accent')),markdown(partial.text||'正在准备回复…')));
+  if(!rendered.length)rendered.push(el('div',{class:'conversation-empty'},icon(s.role==='main'?'logo':s.role==='side'?'branch':'file',27),el('h3',{},s.role==='main'?'你想学些什么？':s.role==='side'?'开始侧聊':'开始这个节点'),el('p',{class:'muted'},s.role==='main'?'告诉主教学你想学什么、已有基础，以及希望达到的程度。':s.role==='side'?'从来源会话的上下文继续讨论。':'提出问题或发送练习答案；完成后由你明确提交。')));
+  pane.messages.replaceChildren(...rendered,...sessionCards(s));
+  if(atEnd||scrollToEnd)requestAnimationFrame(()=>{pane.transcript.scrollTop=pane.transcript.scrollHeight;});
+  const list=taskFor(id),active=list.filter(moving),running=active.some(t=>t.status==='running');const latest=list.at(-1),failed=[...list].reverse().find(t=>['failed','interrupted','stopped'].includes(t.status));
+  const paused=active.some(t=>t.status==='paused')||(['failed','interrupted','stopped'].includes(latest?.status));
+  const entries=active.filter(t=>t.status!=='running').map(t=>el('div',{class:'queue-item'},badge(taskText[t.status],t.status==='paused'?'warn':''),el('span',{title:t.command.text??t.command.type},t.command.text??(t.command.type==='report.review'?'自动审查报告':'提交报告')),t.command.type==='message.send'&&ib('edit','编辑待发消息',()=>editQueued(t)),ib('close','取消待发任务',act(async()=>{await command({type:'queue.cancel',taskId:t.id,expectedRevision:t.revision});await refreshTasks();}))));
+  const error=failed&&paused?el('div',{class:'queue-item queue-error'},badge(taskText[failed.status],'warn'),el('span',{},failed.result?.error?.message??(typeof failed.result?.error==='string'?failed.result.error:'队列已暂停，原历史已保留。')),failed.status!=='stopped'&&ib('retry','明确重试任务',act(async()=>{if(!await confirmAction('重新尝试？','重新尝试会创建一个新任务。已生效的业务结果不会撤销。','加入队列'))return;rememberTask(await command({type:'task.retry',taskId:failed.id,confirm:true}));await refreshTasks();}))):null;
+  pane.queue.replaceChildren(...[error,...entries,paused?el('div',{class:'queue-resume'},btn('继续发送队列',act(async()=>{await command({type:'queue.resume',sessionId:id});await refreshTasks();}),'subtle')):null].filter(Boolean));
+  const finalized=s.role==='teacher'&&(reports.get(s.courseId)??[]).some(r=>r.teacherId===id);
+  pane.queue.hidden=!pane.queue.childNodes.length;pane.stop.hidden=!running;pane.input.disabled=s.status==='closed'||finalized;if(pane.input.disabled)pane.input.placeholder=finalized?'本次报告已提交；可从路线图打开新的教学。':'该会话已结束。';pane.submit.disabled=pane.input.disabled||pane.submit.dataset.sending==='true';
+}
+function editQueued(t){const input=el('textarea',{rows:4,value:t.command.text,'aria-label':'待发消息文本'});const dlg=modal('编辑待发消息',field('消息',input),[btn('保存',act(async()=>{await command({type:'queue.edit',taskId:t.id,expectedRevision:t.revision,text:input.value});dlg.close();await refreshTasks();}),'primary')]);}
+function sessionCards(s){
+  const cards=histories.get(s.id)?.cards??[],result=[];
+  for(const card of cards){
+    if(card.type==='route'){
+      const target=card.target==='proposal'?'proposal':card.target==='legacy-draft'?'legacy-draft':'draft';
+      const latestCard=cards.filter(c=>c.type==='route'&&c.target===card.target).at(-1)?.id===card.id;
+      const current=latestCard?histories.get(s.id)?.editors?.[target]:undefined,canvas=current?.history[current.cursor],revision=current?.revision??card.revision,nodeCount=canvas?.nodes.length??card.nodeCount;
+      const state=!latestCard?'有较新修订':current?{editing:'待确认',applied:'已应用',stale:'已过期',rejected:'已拒绝'}[current.status]:courseRoutes.get(s.courseId)?.status==='frozen'&&target!=='proposal'?'已确认':'由你决定是否应用';
+      const activeProposal=target==='proposal'&&current?.status==='editing';
+      result.push(el('article',{class:'result-card'},icon('graph',20),el('div',{class:'result-copy'},el('strong',{},canvas?.title||card.title||(target==='proposal'?'路线修订提案':'路线草案')),el('p',{},`修订 ${revision}${Number.isInteger(nodeCount)?` · ${nodeCount} 个节点`:''} · ${state}`)),ib('graph','打开路线草案',()=>openRoute(s.courseId,target)),activeProposal?ib('check','比较并确认提案',act(()=>openProposalDecision(s.courseId,revision,()=>openRoute(s.courseId,'proposal'),async()=>{await refreshCatalog();await loadConversation(s.id);}))):null,activeProposal?ib('close','拒绝此修订提案',act(async()=>{if(await confirmAction('拒绝此提案？','正式路线不会改变。','拒绝')){await command({type:'proposal.reject',courseId:s.courseId,expectedRevision:revision});await loadConversation(s.id);notice('提案已拒绝。');}})):null));
+    }
+    if(card.type==='teaching.finish-suggested'&&s.role==='teacher')result.push(el('article',{class:'result-card'},icon('finish',20),el('div',{class:'result-copy'},el('strong',{},'建议结束本节点教学'),el('p',{},'尚未提交，须由你确认。')),ib('check','确认结束并提交',act(()=>finish(s)))));
+    if(card.type==='file.authorization')result.push(el('article',{class:'result-card'},icon('file',20),el('div',{class:'result-copy'},el('strong',{},'文件读取需要授权'),el('p',{},card.path)),ib('check','查看并授权此文件',act(()=>authorizeFile(s,card.path)))));
+  }
+  for(const r of reports.get(s.courseId)??[]){
+    if(s.role!=='main'&&r.teacherId!==s.id||s.role==='side')continue;
+    const criteria=r.payload?.criteria??[],outcome=criteria.some(c=>c.outcome==='not_met')?'验证未通过':criteria.length&&criteria.every(c=>c.outcome==='met')?'验证通过':'尚未验证';
+    result.push(el('article',{class:'result-card'},icon('finish',20),el('div',{class:'result-copy'},el('strong',{},reportText[r.status]??r.status),el('p',{},`路线 v${r.routeVersion} · ${timeLabel(r.createdAt)}`),r.status==='merged'?badge(outcome,outcome==='验证通过'?'accent':'warn'):null,r.reason?el('p',{},r.reason):null),r.status==='merged'&&s.role==='teacher'?ib('right','打开当前主线节点',act(()=>startTeacher(s.courseId))):null));
+  }
+  return result;
+}
+async function finish(s){if(!await confirmAction('结束并提交？','后端会保存本节点报告，并排队交给主教学审查。通过后也不会自动开始下一节点。','提交报告'))return;rememberTask(await command({type:'session.finish',sessionId:s.id}));await refreshTasks();}
+async function startTeacher(courseId,nodeId){const {session}=await command(nodeId?{type:'session.open-teacher',courseId,nodeId}:{type:'session.next',courseId});openSession(session);await refreshCatalog();}
+async function authorizeFile(s,requested=''){
+  const input=el('input',{value:requested,placeholder:'工作区相对路径或本机绝对路径','aria-label':'授权文件路径'});
+  const dlg=modal('明确授权读取文件',el('div',{class:'form-stack'},el('p',{},`目标：${courses.get(s.courseId)?.title??'教学'} · ${roleText[s.role]} · ${s.id.slice(0,8)}`),field('单个文件',input),el('p',{class:'muted'},'此授权不扩展到目录、其他会话或侧聊。授权后可在设置中撤销。')),[btn('授权',act(async()=>{const path=input.value.trim();if(!path)return;try{await command({type:'file.authorize',sessionId:s.id,path,confirm:true});dlg.close();notice('已授权此会话读取文件。');}catch(error){if(error.code!=='FORBIDDEN'||!error.message.startsWith('需要用户逐文件确认'))throw error;dlg.close();if(await confirmAction('允许读取工作区外文件？',error.message,'仅授权这个文件')){await command({type:'file.authorize',sessionId:s.id,path,confirm:true,confirmExternal:true});notice('已保存逐文件授权。');}}}),'primary')]);
+}
+async function loadTree(courseId,path,container,version){
+  try{const entries=await query({type:'file.tree',courseId,path:path||'.'});if(version!==navVersion)return;
+    container.replaceChildren(...entries.map(item=>{
+      const full=path?`${path}/${item.name}`:item.name;
+      if(item.directory){const content=el('div',{class:'folder-children'});const d=el('details',{},el('summary',{},icon('files',16),item.name),content);d.ontoggle=()=>{if(d.open&&!content.childNodes.length)void loadTree(courseId,full,content,version);};return d;}
+      const button=el('button',{type:'button',class:'tree-file',draggable:true,title:full,onclick:()=>{const id=`file:${courseId}:${full}`;if(!ui.tabs.some(t=>t.id===id))ui.tabs.push({id,type:'file',courseId,path:full});selectTab(id);}},icon('file',15),el('span',{},item.name));
+      button.ondragstart=e=>e.dataTransfer.setData('application/x-teacher-file',JSON.stringify({courseId,path:full}));return button;
+    }));if(!entries.length)container.append(el('p',{class:'muted small'},'此目录为空。'));
+  }catch(error){if(version===navVersion)container.replaceChildren(el('p',{class:'small error-text'},error.message));}
+}
+function renderPreview(container,tab){
+  const abort=new AbortController();let blob;
+  const content=el('div',{class:'file-preview'},el('p',{class:'muted'},'正在读取预览…'));container.append(el('header',{class:'content-head'},el('div',{},el('p',{class:'eyebrow'},'只读资料'),el('h2',{},tabTitle(tab))),badge('预览不授权')),content);
+  void (async()=>{try{const result=await query({type:'file.preview',courseId:tab.courseId,path:tab.path});if(abort.signal.aborted)return;const data=bytes(result.base64);if(result.mime.startsWith('image/')){blob=URL.createObjectURL(new Blob([data],{type:result.mime}));content.replaceChildren(el('img',{src:blob,alt:tabTitle(tab)}));}else if(result.mime==='application/pdf')await pdfPreview(data,content,abort.signal);else{const text=new TextDecoder('utf-8',{fatal:true}).decode(data);content.replaceChildren(/\.md$/i.test(tab.path)?markdown(text):el('pre',{},text));}}catch(error){if(!abort.signal.aborted)content.replaceChildren(el('p',{class:'error-text'},`无法预览：${error.message}`));}})();
+  return()=>{abort.abort();if(blob)URL.revokeObjectURL(blob);};
+}
+function applyTheme(value){document.documentElement.dataset.theme=value??'system';}
+async function showSettings(){
+  if(!connected){showConnect();return;}const [view,models]=await Promise.all([query({type:'settings.get'}),query({type:'settings.models'}).catch(()=>[])]);settings=view;
+  const theme=el('select',{'aria-label':'主题'},[['system','跟随系统'],['light','浅色'],['dark','深色']].map(([value,label])=>el('option',{value,selected:value===settings.theme},label)));
+  const concurrency=el('input',{type:'number',min:1,max:16,value:settings.concurrency,'aria-label':'最大并发请求'}),model=models.length?el('select',{'aria-label':'DeepSeek 模型 ID'},el('option',{value:''},'保持当前配置'),models.map(m=>el('option',{value:m.id,selected:m.id===settings.model?.model},m.name===m.id?m.id:`${m.name} · ${m.id}`))):el('input',{value:settings.model?.model??'',placeholder:'输入本地目录中的模型 ID','aria-label':'DeepSeek 模型 ID'}),secret=el('input',{type:'password',autocomplete:'off',placeholder:settings.keyConfigured?'已配置，留空不改':'输入 DeepSeek API Key','aria-label':'DeepSeek API Key'}),status=el('p',{class:'muted small'}),grants=el('div',{class:'grant-list'});
+  const saveSettings=async()=>{const patch={theme:theme.value,concurrency:Number(concurrency.value)};if(model.value.trim())patch.model={provider:'deepseek',model:model.value.trim()};settings=await command({type:'settings.update',expectedRevision:settings.revision,patch,...(secret.value?{apiKey:secret.value}:{})});secret.value='';applyTheme(settings.theme);status.textContent='设置已保存。';};
+  const test=btn('测试模型连接',act(async()=>{if(!await confirmActionAfterSettings('测试会向已保存的模型发出一次请求，可能产生费用。'))return;const task=await command({type:'settings.test',confirm:true});rememberTask(task);settingsTaskView?.();status.textContent=`已加入连接测试队列 · ${task.id.slice(0,8)}`;}));
+  const taskResults=()=>[...tasks.values()].filter(t=>t.sessionId==='$connection-test').slice(-3).map(t=>el('p',{class:'small'},`${taskText[t.status]}${t.result?.data?.connected?' · 连接成功':''}${t.result?.error?' · '+(t.result.error.message??t.result.error):''}`));
+  const resultList=el('div',{'aria-live':'polite'},taskResults());const update=()=>resultList.replaceChildren(...taskResults());settingsTaskView=update;
+  const dlg=modal('设置',el('div',{class:'form-stack'},field('主题',theme),field('最大并发请求',concurrency),field('DeepSeek 模型 ID',model),field('DeepSeek API Key',secret),status,el('div',{class:'settings-tests'},test,resultList),el('h3',{},'已授权文件'),grants),[btn('关闭',()=>dlg.close()),btn('保存设置',act(saveSettings),'primary')],()=>{secret.value='';if(settingsTaskView===update)settingsTaskView=undefined;});
+  function confirmActionAfterSettings(text){const answer=el('div',{class:'inline-confirm'},el('p',{},text));return new Promise(resolve=>{answer.append(btn('取消',()=>{answer.remove();resolve(false);}),btn('明确发起测试',()=>{answer.remove();resolve(true);},'primary'));status.after(answer);});}
+  await Promise.allSettled([...sessions.values()].filter(s=>courses.get(s.courseId)?.workspace).map(async s=>{for(const grant of await query({type:'file.grants',sessionId:s.id})){const row=el('div',{class:'grant-row'},el('span',{},`${courses.get(s.courseId)?.title} · ${name(s)} · ${grant.path}`));row.append(ib('close','撤销文件授权',act(async()=>{await command({type:'file.revoke',sessionId:s.id,path:grant.path});row.remove();notice('已撤销授权。');})));grants.append(row);}}));
+  if(!grants.childNodes.length)grants.append(el('p',{class:'muted small'},'没有已保存的授权。'));
+}
+async function loadConversation(id){
+  const version=(detailsVersion.get(id)??0)+1;detailsVersion.set(id,version);
+  const [history,cards]=await Promise.all([query({type:'conversation.get',sessionId:id}),query({type:'card.list',sessionId:id})]);
+  const editorTargets=[...new Set(cards.filter(c=>c.type==='route'&&['draft','proposal'].includes(c.target)).map(c=>c.target))];
+  const editors=Object.fromEntries(await Promise.all(editorTargets.map(async target=>[target,await query({type:'editor.get',courseId:history.session.courseId,target}).catch(()=>null)])));
+  if(detailsVersion.get(id)!==version||!sessions.has(id))return;
+  histories.set(id,{...history,cards,editors});sessions.set(id,history.session);const part=partials.get(id);if(part&&history.messages.some(m=>m.runId===part.runId&&m.role==='assistant'))partials.delete(id);updateConversation(id);
+}
+async function refreshTasks(){const list=await query({type:'task.list'});for(const task of list)rememberTask(task);for(const id of panes.keys())updateConversation(id);if(ui.nav==='chat')renderLeft();}
+function refreshCatalog(){
+  refreshChain=refreshChain.catch(()=>{}).then(async()=>{
+    const {courses:list}=await query({type:'course.list'}),all=await Promise.all(list.map(async c=>{const [s,r,p]=await Promise.allSettled([query({type:'session.list',courseId:c.id}),query({type:'route.get',courseId:c.id}),query({type:'report.list',courseId:c.id})]);return {c,s:s.value?.sessions??[],r:r.value?.route,p:p.value?.reports??[]};}));
+    courses.clear();const seen=new Set();for(const {c,s,r,p} of all){courses.set(c.id,c);for(const item of s){sessions.set(item.id,item);seen.add(item.id);}if(r)courseRoutes.set(c.id,r);else courseRoutes.delete(c.id);reports.set(c.id,p);}
+    for(const id of sessions.keys())if(!seen.has(id))sessions.delete(id);
+    if(!courses.has(ui.course))ui.course=null;
+    for(const t of ui.tabs)if(t.sessionId&&!sessions.has(t.sessionId))t.sessionId=null;
+    ui.tabs=ui.tabs.filter(t=>t.type==='session'||courses.has(t.courseId));ui.side=ui.side.filter(id=>sessions.has(id));if(!ui.side.includes(ui.sideActive))ui.sideActive=ui.side.at(-1)??null;repairTabs();
+    renderRail();renderTabs();if(ui.nav==='chat'||!left.childNodes.length)renderLeft();for(const id of panes.keys())updateConversation(id);save();
+  });return refreshChain;
+}
+function refreshSoon(){clearTimeout(refreshTimer);refreshTimer=setTimeout(()=>void refreshCatalog().catch(()=>{}),90);}
+function receive(event,replay=false){
+  if(event.instanceId!==instance||event.sequence<=sequence)return;sequence=event.sequence;
+  const id=event.sessionId;
+  if(event.type==='task.changed'){rememberTask(event.task);if(!replay){if(event.task.sessionId==='$connection-test')settingsTaskView?.();updateConversation(event.task.sessionId);if(ui.nav==='chat')renderLeft();}return;}
+  if(event.type==='run.started')partials.set(id,{runId:event.runId,text:''});
+  if(event.type==='message.delta'){const previous=partials.get(id);partials.set(id,{runId:event.runId,text:(previous?.runId===event.runId?previous.text:'')+event.delta});}
+  if(event.type==='message.completed')partials.set(id,{runId:event.runId,text:event.text,done:true});
+  if(event.type==='run.failed'||event.type==='run.completed'){const p=partials.get(id);if(p)p.done=true;}
+  if(replay)return;
+  if(event.type==='data.deleted'){removeLocal(event.courseId,id);refreshSoon();return;}
+  if(event.type==='message.delta'){updateConversation(id);return;}
+  if(event.type==='run.started'){updateConversation(id);void loadConversation(id).catch(()=>{});return;}
+  if(id&&['run.started','run.completed','run.failed','message.completed','card.created'].includes(event.type))void loadConversation(id).catch(()=>{});
+  if(event.type.startsWith('session.')||event.type==='report.updated'||event.type==='card.route-applied'||event.type==='progress.changed')refreshSoon();
+}
+async function refreshVisible(){await Promise.allSettled([...new Set([activeSession()?.id,sideSession()?.id].filter(Boolean))].map(loadConversation));}
+async function connect(token){
+  controller?.abort();setToken(token);const state=await query({type:'backend.state',after:0});const saved=read(key,null);
+  if(instance!==state.instanceId){graphCleanup?.();previewCleanup?.();ui=saved?.instance===state.instanceId?{...empty(),...saved.ui}:empty();instance=state.instanceId;sequence=0;tasks.clear();partials.clear();histories.clear();panes.clear();renderedTab='';}
+  for(const event of state.events)receive(event,true);for(const task of state.tasks)rememberTask(task);sequence=state.sequence;
+  setConnection(true,'本地已连接');sessionStorage.setItem('teacher-local-token',token);settings=await query({type:'settings.get'});applyTheme(settings.theme);
+  await refreshCatalog();renderAll(true);await refreshVisible();app.setAttribute('aria-busy','false');save();
+  controller=new AbortController();void stream(controller);
+}
+async function stream(owner){
+  if(streaming===owner)return;streaming=owner;
+  while(!owner.signal.aborted){
+    try{await consumeEvents(sequence,owner.signal,async(type,value)=>{
+      if(type==='snapshot'){
+        const state=value.data;if(!state||state.instanceId!==instance){owner.abort();setConnection(false,'后端已重启');showConnect();return;}
+        if(state.gap)partials.clear();for(const event of state.events)receive(event,true);sequence=state.sequence;for(const t of state.tasks)rememberTask(t);setConnection(true,'本地已连接');await refreshCatalog();await refreshVisible();
+      }else receive(value);
+    });}catch(error){if(owner.signal.aborted)break;if(error.code==='AUTH'){setConnection(false,'连接已失效');showConnect();break;}}
+    if(owner.signal.aborted)break;setConnection(false,'连接中断 · 正在重连');await new Promise(r=>setTimeout(r,1250));
+  }
+}
+function showConnect(){
+  const input=el('input',{type:'password',autocomplete:'off',placeholder:'粘贴本进程令牌','aria-label':'本进程令牌'}),error=el('p',{class:'error-text','aria-live':'polite'});
+  const enter=act(async()=>{if(!input.value.trim())return;connectButton.disabled=true;try{await connect(input.value.trim());dlg.close();input.value='';}catch(e){error.textContent=e.message;}finally{connectButton.disabled=false;}});
+  const connectButton=btn('连接工作台',enter,'primary');input.onkeydown=e=>{if(e.key==='Enter')void enter();};
+  const dlg=modal('连接本地服务',el('div',{class:'form-stack'},el('p',{class:'muted'},'请输入运行 npm run start:backend 的终端中显示的本进程令牌。后端重启后需要使用新令牌。'),field('本进程令牌',input),error),[connectButton]);
+}
+renderAll(true);app.setAttribute('aria-busy','false');
+const existing=sessionStorage.getItem('teacher-local-token');if(existing)void connect(existing).catch(()=>showConnect());else showConnect();

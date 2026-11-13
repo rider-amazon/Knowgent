@@ -1,5 +1,7 @@
 import { createServer } from 'node:http';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { pageAsset, pagePolicy } from './page-assets.ts';
 import type { TeachingBackend } from '../application/backend.ts';
 
 export async function startBackendServer(backend:TeachingBackend,options:{port?:number;token?:string}={}) {
@@ -7,19 +9,28 @@ export async function startBackendServer(backend:TeachingBackend,options:{port?:
   const streams=new Set<import('node:http').ServerResponse>();let port=0;
   const server=createServer(async(req,res)=>{
     res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Content-Security-Policy',"default-src 'none'; frame-ancestors 'none'");
-    const authorized=req.headers.authorization??'',expected=`Bearer ${token}`;
     const host=`127.0.0.1:${port}`, origin=`http://${host}`;
-    if(req.headers.host!==host||(req.headers.origin&&req.headers.origin!==origin)||req.headers['sec-fetch-site']==='cross-site'||Buffer.byteLength(authorized)!==Buffer.byteLength(expected)||!timingSafeEqual(Buffer.from(authorized),Buffer.from(expected))){res.writeHead(403);res.end('{"error":"FORBIDDEN"}');return;}
-    const url=new URL(req.url??'/',origin);
+    const deny=()=>{res.writeHead(403);res.end('{"error":"FORBIDDEN"}');};
+    if(req.headers.host!==host||(req.headers.origin&&req.headers.origin!==origin)||req.headers['sec-fetch-site']==='cross-site'){deny();return;}
+    let url:URL;
+    try{url=new URL(req.url??'/',origin);}catch{res.writeHead(400);res.end();return;}
+    if(url.origin!==origin){deny();return;}
+    if(req.method==='GET'||req.method==='HEAD'){
+      const asset=pageAsset(url.pathname);
+      if(asset){try{const body=await readFile(asset.file);res.setHeader('Content-Security-Policy',pagePolicy);res.setHeader('Referrer-Policy','no-referrer');res.writeHead(200,{'Content-Type':asset.mime});res.end(req.method==='HEAD'?undefined:body);}catch{res.writeHead(404);res.end();}return;}
+    }
+    const authorized=req.headers.authorization??'',expected=`Bearer ${token}`;
+    if(Buffer.byteLength(authorized)!==Buffer.byteLength(expected)||!timingSafeEqual(Buffer.from(authorized),Buffer.from(expected))){deny();return;}
     if(req.method==='GET'&&url.pathname==='/api/events'){
       const after=Number(url.searchParams.get('after')??0);if(!Number.isSafeInteger(after)||after<0){res.writeHead(400);res.end();return;}
       res.writeHead(200,{'Content-Type':'text/event-stream','Connection':'keep-alive'});streams.add(res);
       let snapshotSent=false;const buffer:import('../application/backend.ts').BackendEvent[]=[];
       const write=(event:import('../application/backend.ts').BackendEvent)=>{res.write(`id: ${event.sequence}\ndata: ${JSON.stringify(event)}\n\n`);};
       const unsubscribe=backend.subscribe(event=>{if(!snapshotSent)buffer.push(event);else write(event);});
-      const state=await backend.query({type:'backend.state',after});res.write(`event: snapshot\ndata: ${JSON.stringify(state)}\n\n`);
+      const heartbeat=setInterval(()=>res.write(': heartbeat\n\n'),15000);res.once('close',()=>{clearInterval(heartbeat);unsubscribe();streams.delete(res);});
+      const state=await backend.query({type:'backend.state',after});if(res.destroyed)return;res.write(`event: snapshot\ndata: ${JSON.stringify(state)}\n\n`);
       const sequence=(state as {data?:{sequence:number}}).data?.sequence??0;snapshotSent=true;for(const event of buffer)if(event.sequence>sequence)write(event);
-      const heartbeat=setInterval(()=>res.write(': heartbeat\n\n'),15000);req.on('close',()=>{clearInterval(heartbeat);unsubscribe();streams.delete(res);});return;
+      return;
     }
     if(req.method!=='POST'||!['/api/command','/api/query'].includes(url.pathname)||!req.headers['content-type']?.startsWith('application/json')){res.writeHead(404);res.end();return;}
     try{

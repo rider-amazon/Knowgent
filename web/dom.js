@@ -1,0 +1,50 @@
+export function el(tag, props={}, ...children) {
+  const node=document.createElement(tag);
+  for(const [key,value] of Object.entries(props)) {
+    if(value==null||value===false)continue;
+    if(key.startsWith('on'))node.addEventListener(key.slice(2),value);
+    else if(key==='class')node.className=value;
+    else if(['value','checked','disabled','selected'].includes(key))node[key]=value;
+    else node.setAttribute(key,value===true?'':String(value));
+  }
+  for(const child of children.flat(Infinity))if(child!=null&&child!==false)node.append(child);
+  return node;
+}
+const paths={
+  logo:'M3 5h7l2 2 2-2h7v14h-7l-2 2-2-2H3z M12 7v14 M6 9h3m-3 4h3m6-4h3m-3 4h3',
+  plus:'M12 5v14M5 12h14', chat:'M4 4h16v12H9l-5 4z M8 8h8m-8 4h5',
+  files:'M3 6h7l2 2h9v11H3z', graph:'M5 6h4v4H5zm10 8h4v4h-4z M9 8h4v8h2',
+  gear:'M9 3h6l1 3 3 1 2 4-2 3v3l-4 3-3-1-3 1-4-3v-3l-2-3 2-4 3-1z M15 12a3 3 0 1 0-6 0 3 3 0 1 0 6 0',
+  close:'m6 6 12 12M18 6 6 18', more:'M5 12h1m5 0h1m5 0h1', down:'m6 9 6 6 6-6', right:'m9 6 6 6-6 6', up:'m6 12 6-6 6 6m-6-6v13',
+  panel:'M3 4h18v16H3z M15 4v16', left:'M3 4h18v16H3z M9 4v16',
+  branch:'M4 4h16v12H9l-5 4z M12 7v6m-3-3h6', stop:'M6 6h12v12H6z',
+  check:'m5 12 4 4L19 6', finish:'M5 3h11l3 3v15H5z m3 10 3 3 5-5',
+  edit:'m4 16-1 5 5-1L20 8l-4-4z M13 7l4 4', trash:'M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7',
+  undo:'m9 5-5 5 5 5m-5-5h10a5 5 0 0 1 5 5v4', redo:'m15 5 5 5-5 5m5-5H10a5 5 0 0 0-5 5v4',
+  clip:'m8 13 7-7a3 3 0 0 1 4 4l-9 9a5 5 0 0 1-7-7l9-9m-7 11 8-8',
+  play:'m7 4 13 8-13 8z', retry:'M19 9A8 8 0 1 0 20 15m-1-11v5h-5',
+  copy:'M8 8h12v12H8z M16 4H4v12', file:'M5 3h10l4 4v14H5z M14 3v5h5',
+  minus:'M5 12h14', focus:'M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5', link:'M10 7l2-2a4 4 0 1 1 6 6l-3 3m-1 3-2 2a4 4 0 1 1-6-6l3-3m-1 6 8-8',
+};
+export function icon(name,size=18){
+  const ns='http://www.w3.org/2000/svg', svg=document.createElementNS(ns,'svg');
+  for(const [k,v] of Object.entries({viewBox:'0 0 24 24',width:size,height:size,fill:'none',stroke:'currentColor','stroke-width':1.65,'stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'}))svg.setAttribute(k,v);
+  const path=document.createElementNS(ns,'path');path.setAttribute('d',paths[name]??paths.file);svg.append(path);return svg;
+}
+export function ib(name,label,onclick,props={}){return el('button',{type:'button',class:'icon-button',title:label,'aria-label':label,onclick,...props},icon(name));}
+export const btn=(text,onclick,kind='')=>el('button',{type:'button',class:`button ${kind}`,onclick},text);
+export const badge=(text,kind='')=>el('span',{class:`badge ${kind}`},text);
+export const field=(label,input)=>el('label',{class:'field'},el('span',{},label),input);
+const dialog=()=>document.querySelector('#dialog');
+export function modal(title,body,actions=[],onClose){
+  const previous=dialog();if(previous.open)previous.close();
+  const dlg=el('dialog',{id:'dialog','aria-label':title});previous.replaceWith(dlg);
+  dlg.replaceChildren(el('header',{class:'modal-head'},el('h2',{},title),ib('close','关闭对话框',()=>dlg.close())),el('div',{class:'modal-body'},body),el('footer',{class:'modal-actions'},actions));
+  dlg.onclose=onClose??null;dlg.showModal();return dlg;
+}
+export function confirmAction(title,message,action='确认',kind='primary'){
+  return new Promise(resolve=>{let ok=false;const dlg=modal(title,el('p',{},message),[btn('取消',()=>dlg.close()),btn(action,()=>{ok=true;dlg.close();},kind)],()=>resolve(ok));});
+}
+let timer;
+export function notice(text,error=false){const n=document.querySelector('#notice');n.textContent=text;n.className=error?'show error':'show';clearTimeout(timer);timer=setTimeout(()=>{n.className='';},5200);}
+export function act(fn){return async(...args)=>{try{return await fn(...args);}catch(error){notice(error.message,true);}};}

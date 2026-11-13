@@ -14,6 +14,7 @@ export class LocalSettings {
   get():Settings{return this.store.object('settings','global') ?? {theme:'system',concurrency:2,revision:0};}
   private async auth():Promise<Record<string,unknown>>{try{return JSON.parse(await readFile(join(this.root,'auth.json'),'utf8'));}catch(e){if((e as NodeJS.ErrnoException).code==='ENOENT')return {};throw new Error('认证文件无法读取。');}}
   async view(){return {...this.get(),keyConfigured:Boolean((await this.auth()).deepseek)};}
+  async models(){const runtime=await ModelRuntime.create({authPath:join(this.root,'auth.json'),modelsPath:join(this.root,'models.json'),allowModelNetwork:false,refreshOnCreate:false});return runtime.getModels('deepseek').map(model=>({id:model.id,name:model.name}));}
   async update(revision:number,patch:Partial<Settings>,apiKey?:string):Promise<Settings>{
     if(this.updating)throw new ApplicationError('BUSY','设置正在保存。');this.updating=true;
     try {

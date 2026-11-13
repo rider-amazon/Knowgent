@@ -1,6 +1,6 @@
 import { randomUUID, createHash } from 'node:crypto';
-import { realpath, readFile, stat } from 'node:fs/promises';
-import { join, extname } from 'node:path';
+import { realpath, readFile, stat, readdir } from 'node:fs/promises';
+import { join, extname, dirname, isAbsolute } from 'node:path';
 import { Check } from 'typebox/value';
 import { Type } from 'typebox';
 import { BackendCommandSchema, BackendQuerySchema } from './backend-contracts.ts';
@@ -57,12 +57,12 @@ export class TeachingBackend {
       suggestFinish:()=>{const s=this.session(id);if(s.view.role!=='teacher')throw new ApplicationError('FORBIDDEN','仅teacher可建议收尾。');return this.card('teaching.finish-suggested',{sessionId:id,courseId:s.view.courseId});},
       readMainContext:()=>{const s=this.session(id);if(s.view.role!=='main')throw new ApplicationError('FORBIDDEN','仅main可读整体规划。');const c=this.course(s.view.courseId),r=this.store.route(c.id),states=this.store.states(c.id);return {goal:c.goal,depth:c.depth,route:r,planning:this.store.planning(c.id),proposal:this.revisions.get(c.id,'proposal'),notifications:this.store.objects<{courseId:string}>('notification').filter(n=>n.courseId===c.id),nodes:(r?.nodes??[]).map(n=>({title:n.title,progress:states.find(s=>s.nodeId===n.id)?.progress??'未开始',mastery:states.find(s=>s.nodeId===n.id)?.mastery??'未知'}))};},
       plan:async input=>{const s=this.session(id);if(s.view.role!=='main')throw new ApplicationError('FORBIDDEN','仅main可更新需求。');if(!Check(Type.Partial(LearningRequestSchema),input))throw new ApplicationError('INVALID_INPUT','需求格式无效。');const p=this.planning.get(s.view.courseId);if(planningRevision!==undefined&&p.revision!==planningRevision)throw new ApplicationError('CONFLICT','需求在模型运行期间已更新。');const result=this.planning.clarify(p.courseId,p.revision,input);planningRevision=result.revision;return result;},
-      propose:async input=>{const s=this.session(id);if(s.view.role!=='main')throw new ApplicationError('FORBIDDEN','仅main可提案。');const courseId=s.view.courseId,target=this.store.route(courseId)?.status==='frozen'?'proposal':'draft';if((this.store.route(courseId)?.version??0)!==openedVersion)throw new ApplicationError('CONFLICT','正式路线在模型运行期间已更新。');const e=this.revisions.save(courseId,target,editorRevisions[target],input);editorRevisions[target]=e.revision;this.card('route',{sessionId:id,courseId,target,revision:e.revision});return e;}};
+      propose:async input=>{const s=this.session(id);if(s.view.role!=='main')throw new ApplicationError('FORBIDDEN','仅main可提案。');const courseId=s.view.courseId,target=this.store.route(courseId)?.status==='frozen'?'proposal':'draft';if((this.store.route(courseId)?.version??0)!==openedVersion)throw new ApplicationError('CONFLICT','正式路线在模型运行期间已更新。');const e=this.revisions.save(courseId,target,editorRevisions[target],input);editorRevisions[target]=e.revision;const canvas=e.history[e.cursor];this.card('route',{sessionId:id,courseId,target,revision:e.revision,title:canvas.title,nodeCount:canvas.nodes.length});return e;}};
   }
   private card(type:string,data:{sessionId:string;courseId:string;[key:string]:unknown}){const card={id:randomUUID(),type,...data};this.store.put('card',card.id,data.courseId,card);this.publish('card.created',{card,...data});return card;}
   private async run(task:Task):Promise<unknown> {
     if(task.command.type==='settings.test')return {ok:true,data:await this.settings.test(task.model)};
-    if(task.command.type==='route.generate'){this.session(task.sessionId);const route=await this.planning.generate(task.courseId,Number(task.command.expectedRevision),new PiCoursePlanner(join(this.root,'pi'),task.model));this.card('route',{sessionId:task.sessionId,courseId:task.courseId,target:'legacy-draft',revision:route.revision});return {ok:true,data:{route}};}
+    if(task.command.type==='route.generate'){this.session(task.sessionId);const route=await this.planning.generate(task.courseId,Number(task.command.expectedRevision),new PiCoursePlanner(join(this.root,'pi'),task.model));this.card('route',{sessionId:task.sessionId,courseId:task.courseId,target:'legacy-draft',revision:route.revision,title:route.title,nodeCount:route.nodes.length});return {ok:true,data:{route}};}
     this.session(task.sessionId);
     if(task.command.type==='report.review'){const report=this.store.reports(task.courseId).find(r=>r.id===task.command.reportId);if(report&&report.status!=='pending')return {ok:true,data:{kind:'report',report}};}
     await this.core.releaseRuntime(task.sessionId);this.runtime.select(task.sessionId,task.model);
@@ -119,7 +119,12 @@ export class TeachingBackend {
       case 'file.authorize':return this.files.authorize(c.sessionId,c.path,c.confirmExternal??false);
       case 'file.revoke':this.files.revoke(c.sessionId,c.path);return {revoked:true};
       case 'settings.update':{const value=await this.settings.update(c.expectedRevision,c.patch,c.apiKey);this.scheduler.setLimit(value.concurrency);this.runtime.defaultSelection(value.model);return this.settings.view();}
-      case 'settings.test':return this.scheduler.enqueue('$connection-test','',c,this.settings.get().model);
+      case 'settings.test':{
+        const id='$connection-test',tests=this.scheduler.list().filter(t=>t.sessionId===id);
+        const existing=tests.find(t=>t.command.requestId===c.requestId||t.status==='running'||t.status==='queued');if(existing)return existing;
+        for(const paused of tests.filter(t=>t.status==='paused'))this.scheduler.edit(paused.id,paused.revision,undefined,true);
+        this.scheduler.resume(id);return this.scheduler.enqueue(id,'',c,this.settings.get().model);
+      }
       case 'teaching.delete':case 'side.delete':return deleteHistory(this,c);
       default:{if(c.type==='session.open-main'||c.type==='session.open-teacher'||c.type==='session.next'){
           // Existing sessions use submission-time model snapshots; new sessions use current settings.
@@ -140,12 +145,14 @@ export class TeachingBackend {
       const c=input;if('courseId'in c)this.course(c.courseId);if('sessionId'in c&&c.sessionId)this.session(c.sessionId);
       let data:unknown;
       switch(c.type){
+        case 'workspace.browse':{const path=c.path;if(!path||!isAbsolute(path))throw new ApplicationError('INVALID_INPUT','请输入绝对文件夹路径。');const current=await realpath(path);await this.files.assertPublic(current);const entries=await readdir(current,{withFileTypes:true});data={path:current,parent:dirname(current)===current?null:dirname(current),directories:entries.filter(entry=>entry.isDirectory()&&!entry.name.startsWith('.')).map(entry=>entry.name).sort((a,b)=>a.localeCompare(b,'zh-CN')).slice(0,500).map(name=>({name,path:join(current,name)}))};break;}
         case 'backend.state':data={instanceId:this.instanceId,sequence:this.sequence,gap:(c.after??0)<(this.events[0]?.sequence??1)-1,events:this.events.filter(e=>e.sequence>(c.after??0)),tasks:this.scheduler.list()};break;
         case 'editor.get':data=this.revisions.get(c.courseId,c.target)??null;break;
         case 'layout.get':data=this.store.object('layout',c.courseId)??null;break;
         case 'route.diff':{const proposal=this.revisions.get(c.courseId,'proposal'),formal=this.store.route(c.courseId),canvas=proposal?.history[proposal.cursor];const before=formal?.nodes??[],after=canvas?.nodes??[];data={formal,proposal:canvas,status:proposal?.status,revision:proposal?.revision,added:after.filter(n=>!before.some(b=>b.id===n.id)),removed:before.filter(n=>!after.some(a=>a.id===n.id)),changed:after.filter(n=>{const b=before.find(b=>b.id===n.id);return b&&(b.title!==n.title||b.goal!==n.goal||JSON.stringify(b.criteria)!==JSON.stringify(n.criteria));}),orderChanged:JSON.stringify(before.map(n=>n.id))!==JSON.stringify(after.map(n=>n.id))};break;}
         case 'task.list':data=this.scheduler.list().filter(t=>!c.sessionId||t.sessionId===c.sessionId);break;
         case 'settings.get':data=await this.settings.view();break;
+        case 'settings.models':data=await this.settings.models();break;
         case 'file.grants':data=this.files.grants(c.sessionId);break;
         case 'card.list':data=this.store.objects<{sessionId:string}>('card').filter(card=>card.sessionId===c.sessionId);break;
         case 'file.read':data=await this.files.read(c.sessionId,c.path);break;

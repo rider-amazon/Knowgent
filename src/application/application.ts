@@ -202,7 +202,7 @@ export class TeachingApplication implements ApplicationApi {
         if (before.some((item) => !passed(states.find((state) => state.nodeId === item.id)))) return this.failure(requestId, 'PREREQUISITE_NOT_MET', '前面的节点尚未验证通过；可继续学习或明确确认跳过。');
       }
       const session: SessionView = {
-        id: randomUUID(), courseId: course.id, routeVersion: route.version,
+        id: randomUUID(), courseId: course.id, routeVersion: route.version, createdAt: new Date().toISOString(),
         role: input.type === 'session.open-main' ? 'main' : 'teacher', status: 'open',
         ...(node ? { nodeId: node.id } : {}),
       };
@@ -290,6 +290,7 @@ export class TeachingApplication implements ApplicationApi {
     }
 
     const runId = randomUUID();
+    session.lastUsedAt = new Date().toISOString();
     session.status = 'running';
     this.saveSession(session);
     this.activeRuns.set(session.id, { requestId, runId });
