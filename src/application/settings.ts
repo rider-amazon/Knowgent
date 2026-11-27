@@ -49,7 +49,10 @@ export class LocalSettings {
   async test(selected:ModelSelection|undefined,apiKey?:string){
     if(!selected)throw new ApplicationError('MODEL_NOT_CONFIGURED','请先选择模型并保存设置。');
     const {runtime,model}=await configuredModel(this.root,selected,apiKey);
-    const response=await runtime.completeSimple(model,{messages:[{role:'user',content:'Reply OK.',timestamp:Date.now()}]},{apiKey,maxTokens:16,signal:AbortSignal.timeout(15000)});
+    const response=await runtime.completeSimple(model,{messages:[
+      {role:'system',content:'You are a teaching assistant. Reply briefly.',timestamp:Date.now()},
+      {role:'user',content:'Reply OK.',timestamp:Date.now()},
+    ]},{apiKey,maxTokens:16,signal:AbortSignal.timeout(15000)});
     if(response.stopReason==='aborted')throw new ApplicationError('RUNTIME_ERROR','连接测试超时或已中断。');
     if(response.stopReason==='error')throw new ApplicationError('RUNTIME_ERROR','连接测试失败，请检查密钥、模型权限或网络。');
     return {connected:true,model:selected,usage:response.usage};

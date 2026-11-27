@@ -1,5 +1,8 @@
 import { createDemoApplication, createLearningApplication } from './bootstrap.ts';
 import { runCli } from './cli/cli.ts';
+import { configureNetwork } from './adapters/network.ts';
+
+await configureNetwork();
 
 const args = process.argv.slice(2);
 if (args.some((arg) => !['--json', '--interface-demo'].includes(arg))) {
