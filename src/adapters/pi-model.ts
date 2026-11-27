@@ -9,11 +9,11 @@ export async function configuredModel(root: string, selection: ModelSelection, a
   if (!catalogModel) throw new ApplicationError('MODEL_NOT_CONFIGURED', '所选 provider/model 不在当前 Pi 模型目录中，请检查配置。');
   let model = catalogModel;
   if (selection.provider === 'groq' && selection.model.startsWith('qwen/')) {
-    const outputBudget = Number(process.env.TEACHER_GROQ_MAX_OUTPUT_TOKENS ?? 768);
+    const outputBudget = Number(process.env.TEACHER_GROQ_MAX_OUTPUT_TOKENS ?? catalogModel.maxTokens);
     if (!Number.isInteger(outputBudget) || outputBudget < 1) {
       throw new ApplicationError('INVALID_INPUT', 'TEACHER_GROQ_MAX_OUTPUT_TOKENS 必须为正整数。');
     }
-    // Groq Qwen accepts system instructions. Keep individual outputs within common free-tier limits.
+    // Groq Qwen accepts system instructions. Default to the model's advertised output limit.
     model = { ...catalogModel, maxTokens: Math.min(catalogModel.maxTokens, outputBudget),
       compat: { ...catalogModel.compat, supportsDeveloperRole: false } };
   }

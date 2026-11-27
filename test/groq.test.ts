@@ -14,7 +14,8 @@ describe('Groq compatibility', () => {
       const request = new Request(input, init);
       expect(request.url).toBe('https://api.groq.com/openai/v1/chat/completions');
       const body = await request.json();
-      expect(body.max_completion_tokens).toBeLessThanOrEqual(768);
+      if (body.tools?.length) expect(body.max_completion_tokens).toBeGreaterThan(768);
+      else expect(body.max_completion_tokens).toBe(16);
       expect(body.messages.some((m: { role: string }) => m.role === 'developer')).toBe(false);
       expect(body.messages.some((m: { role: string }) => m.role === 'system')).toBe(true);
       const toolCall = calls++ === 1;
