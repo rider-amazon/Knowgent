@@ -54,6 +54,9 @@ export interface SessionView {
   clonedAt?: string;
   createdAt?: string;
   lastUsedAt?: string;
+  displayName?: string;
+  displayNumber?: number;
+  nodeTitle?: string;
   nodeId?: string;
   routeVersion: number;
   status: 'open' | 'running' | 'closed';

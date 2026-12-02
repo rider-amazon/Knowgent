@@ -3,7 +3,7 @@ import type { ModelSelection } from './planning-ports.ts';
 import type { SqliteLearningStore } from '../adapters/sqlite-learning-store.ts';
 import { ApplicationError } from './errors.ts';
 
-export interface Task { id:string; sessionId:string; courseId:string; revision:number; command:Record<string,unknown>; model?:ModelSelection; status:'queued'|'running'|'paused'|'succeeded'|'failed'|'stopped'|'interrupted'|'cancelled'; result?:unknown }
+export interface Task { id:string; sessionId:string; courseId:string; revision:number; submittedAt?:string; command:Record<string,unknown>; model?:ModelSelection; status:'queued'|'running'|'paused'|'succeeded'|'failed'|'stopped'|'interrupted'|'cancelled'; result?:unknown }
 export class RunScheduler {
   private limit=2;
   private readonly running=new Map<string,Task>();
@@ -26,7 +26,7 @@ export class RunScheduler {
     if(this.blocked.has(sessionId)||this.disposed)throw new ApplicationError('NOT_FOUND','目标不接收新任务。');
     if(command.requestId){const existing=this.list().find(t=>t.command.requestId===command.requestId);if(existing){const stable=(v:Record<string,unknown>)=>JSON.stringify(Object.fromEntries(Object.entries(v).sort(([a],[b])=>a.localeCompare(b))));if(stable(existing.command)!==stable(command))throw new ApplicationError('CONFLICT','请求标识已用于其他任务。');return existing;}}
     if(['session.finish','report.review'].includes(String(command.type))){const existing=this.list().find(t=>t.sessionId===sessionId&&t.command.type===command.type&&t.command.reportId===command.reportId&&['queued','running','paused'].includes(t.status));if(existing)return existing;}
-    const task:Task={id:randomUUID(),sessionId,courseId,revision:1,command:structuredClone(command),model:structuredClone(model),status:this.paused.has(sessionId)?'paused':'queued'};
+    const task:Task={id:randomUUID(),sessionId,courseId,revision:1,submittedAt:new Date().toISOString(),command:structuredClone(command),model:structuredClone(model),status:this.paused.has(sessionId)?'paused':'queued'};
     this.save(task);queueMicrotask(()=>this.pump());return structuredClone(task);
   }
   edit(id:string,revision:number,text?:string,cancel=false):Task {

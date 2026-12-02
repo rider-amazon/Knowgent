@@ -28,8 +28,10 @@ export function routeView(container,tab,ctx){
   let transform={x:50,y:65,z:1},positions=Object.create(null),layoutRevision=0,allLayouts={},layoutTimer,layoutSaving=Promise.resolve(),writeChain=Promise.resolve(),localHistory=[],cursor=0;
   const {courseId,target}=tab,editableTarget=target==='proposal'?'proposal':'draft';
   const header=el('header',{class:'content-head'}),stage=el('div',{class:'graph-stage',tabindex:0,'aria-label':'路线画布'}),surface=el('div',{class:'graph-surface'}),edgeLayer=svg('svg',{class:'graph-edges','aria-hidden':'true'}),nodeLayer=el('div',{class:'graph-nodes'}),footer=el('div',{class:'graph-footer'}),status=el('span',{class:'save-state',role:'status'},'读取路线…');
+  const details=el('aside',{class:'node-details',hidden:true,'aria-label':'节点详情'});
+  let detailId=null,detailEditing=false,detailDraft=null;
   const marker=svg('marker',{id:`arrow-${crypto.randomUUID()}`,markerWidth:9,markerHeight:9,refX:8,refY:4.5,orient:'auto'});marker.append(svg('path',{d:'M0 0L9 4.5L0 9z'}));const defs=svg('defs');defs.append(marker);edgeLayer.append(defs);
-  surface.append(edgeLayer,nodeLayer);stage.append(surface);container.append(header,stage,footer);
+  surface.append(edgeLayer,nodeLayer);stage.append(surface);container.append(header,el('div',{class:'graph-workspace'},stage,details),footer);
   const layoutKey=target==='legacy-draft'?'draft':target;
   function point(id){const value=positions[id];if(value&&Number.isFinite(value.x)&&Number.isFinite(value.y))return value;const i=data.nodes.findIndex(n=>n.id===id);return positions[id]={x:Math.max(0,i)*300,y:75,w:235,h:156};}
   function applyView(){surface.style.transform=`translate(${transform.x}px,${transform.y}px) scale(${transform.z})`;stage.style.backgroundSize=`${22*transform.z}px ${22*transform.z}px`;stage.style.backgroundPosition=`${transform.x}px ${transform.y}px`;}
@@ -45,9 +47,14 @@ export function routeView(container,tab,ctx){
   }
   function nodeMenu(n,card){
     const previous=sessions.filter(s=>s.role==='teacher'&&s.nodeId===n.id).reverse();
-    const menu=el('div',{class:'node-menu','aria-label':`${n.title} 的教学会话`},el('strong',{},'节点教学'),...previous.map(s=>btn(`${s.createdAt?new Date(s.createdAt).toLocaleString('zh-CN'):'历史会话'} · ${s.status==='running'?'生成中':s.status==='closed'?'已结束':'已打开'}`,()=>ctx.openSession(s),'subtle')),btn('开始新教学',act(()=>ctx.startTeacher(courseId,n.id)),'primary'));
-    const state=states.find(s=>s.nodeId===n.id);const eligible=n.id===progress?.currentNodeId||state?.advanced===true||['已验证'].includes(state?.mastery)||['已完成','诊断通过','用户跳过'].includes(state?.progress);
-    if(!eligible){menu.lastElementChild.disabled=true;menu.lastElementChild.title='尚未到达该节点';}
+    const menu=el('div',{class:'node-menu','aria-label':`${n.title} 的节点菜单`});
+    if(target==='formal'&&formal?.status==='frozen'){
+      menu.append(el('strong',{},'节点教学'),...previous.map(s=>btn(`${s.createdAt?new Date(s.createdAt).toLocaleString('zh-CN'):'历史会话'} · ${s.status==='running'?'生成中':s.status==='closed'?'已结束':'已打开'}`,()=>ctx.openSession(s),'subtle')));
+      const start=btn('开始新教学',act(()=>ctx.startTeacher(courseId,n.id)),'primary');
+      const state=states.find(s=>s.nodeId===n.id);const eligible=n.id===progress?.currentNodeId||state?.advanced===true||['已验证'].includes(state?.mastery)||['已完成','诊断通过','用户跳过'].includes(state?.progress);
+      if(!eligible){start.disabled=true;start.title='尚未到达该节点';}menu.append(start);
+    }
+    menu.append(btn('查看详情',act(async()=>{if(!await discardDetail())return;detailId=n.id;detailEditing=false;detailDraft=null;renderDetails();})));
     menu.hidden=pinned!==n.id;card.onpointerenter=()=>{if(!pinned||pinned===n.id)menu.hidden=false;};card.onpointerleave=()=>{if(pinned!==n.id)menu.hidden=true;};return menu;
   }
   function draw(){
@@ -60,17 +67,46 @@ export function routeView(container,tab,ctx){
       if(editingNode===n.id){const title=el('input',{value:n.title,'aria-label':'节点名称'}),goal=el('textarea',{value:n.goal,'aria-label':'节点目标'}),criteria=el('textarea',{value:n.criteria.join('\n'),'aria-label':'通过标准'});
         card.append(el('div',{class:'node-fields'},field('名称',title),field('目标',goal),field('通过标准（每行一项）',criteria),btn('完成编辑',()=>{n.title=title.value;n.goal=goal.value;n.criteria=criteria.value.split('\n').map(s=>s.trim()).filter(Boolean);editingNode=null;changed();},'primary')));
       }else card.append(el('p',{class:'node-goal'},n.goal||'双击编辑节点内容'),el('div',{class:'node-state'},state?badge(state.needsRevalidation?'需重新验证':state.mastery,state.needsRevalidation?'warn':''):badge('未学习'),n.criteria.length?el('span',{},`${n.criteria.length} 项标准`):null));
-      if(!editing&&target==='formal'&&formal?.status==='frozen')card.append(nodeMenu(n,card));
+      if(!editing)card.append(nodeMenu(n,card));
       if(editing){card.append(el('div',{class:'graph-resize',title:'调整卡片大小','aria-hidden':'true'}));card.ondblclick=e=>{if(e.target.closest('button,input,textarea'))return;e.stopPropagation();editingNode=n.id;selected=n.id;draw();nodeLayer.querySelector('.editing-node input')?.focus();};}
       grip.onpointerdown=e=>{
-        if(e.button!==0)return;e.stopPropagation();const x=e.clientX,y=e.clientY,original={x:p.x,y:p.y};let moved=false;grip.setPointerCapture(e.pointerId);
+        if(e.button!==0)return;e.preventDefault();e.stopPropagation();const x=e.clientX,y=e.clientY,original={x:p.x,y:p.y};let moved=false;grip.setPointerCapture(e.pointerId);
         grip.onpointermove=ev=>{if(Math.hypot(ev.clientX-x,ev.clientY-y)<4&&!moved)return;moved=true;p.x=original.x+(ev.clientX-x)/transform.z;p.y=original.y+(ev.clientY-y)/transform.z;place();renderEdge();};
         grip.onlostpointercapture=()=>{grip.onpointermove=null;if(moved){if(editing)insertOnEdge(n,p);scheduleLayout();draw();}};
       };
       const handle=card.querySelector('.graph-resize');if(handle)handle.onpointerdown=e=>{e.stopPropagation();const x=e.clientX,y=e.clientY,w=p.w,h=p.h;handle.setPointerCapture(e.pointerId);handle.onpointermove=ev=>{p.w=clamp(w+(ev.clientX-x)/transform.z,170,600);p.h=clamp(h+(ev.clientY-y)/transform.z,130,470);place();renderEdge();};handle.onlostpointercapture=()=>{handle.onpointermove=null;scheduleLayout();};};
-      card.onclick=e=>{if(!e.target.closest('button,input,textarea,.node-menu,.graph-resize'))choose(n.id);};
+      card.onclick=e=>{const selection=window.getSelection();if(selection&&!selection.isCollapsed&&card.contains(selection.anchorNode))return;if(!e.target.closest('button,input,textarea,.node-menu,.graph-resize'))choose(n.id);};
       card.onkeydown=e=>{if(e.target===card&&e.key==='Enter'){e.stopPropagation();choose(n.id);}};nodeLayer.append(card);
-    }renderEdge();applyView();renderHead();
+    }renderEdge();applyView();renderHead();renderDetails();
+  }
+  async function discardDetail(){
+    const node=data?.nodes.find(n=>n.id===detailId);
+    return !detailEditing||!detailDraft||JSON.stringify(detailDraft)===JSON.stringify(node)||await ctx.confirm('放弃未保存的节点修改？','节点详情中有尚未保存的修改。','放弃');
+  }
+  function renderDetails(){
+    const node=data?.nodes.find(n=>n.id===detailId);details.hidden=!node;if(!node)return;
+    const canEdit=target!=='legacy-draft'&&(target==='formal'||editor?.status==='editing');
+    const controls=el('div',{class:'tool-row'},canEdit?btn(detailEditing?'切换只读模式':'切换编辑模式',act(async()=>{
+      if(!await discardDetail())return;
+      detailEditing=!detailEditing;detailDraft=detailEditing?structuredClone(node):null;renderDetails();
+    })):null,ib('close','关闭节点详情',act(async()=>{if(await discardDetail()){detailId=null;detailDraft=null;detailEditing=false;renderDetails();}})));
+    const content=el('div',{class:'node-detail-content'});
+    if(detailEditing){
+      const title=el('input',{value:detailDraft.title,'aria-label':'详情节点名称'}),goal=el('textarea',{value:detailDraft.goal,rows:5,'aria-label':'详情节点目标'}),criteria=el('textarea',{value:detailDraft.criteria.join('\n'),rows:7,'aria-label':'详情通过标准'});
+      title.oninput=()=>detailDraft.title=title.value;goal.oninput=()=>detailDraft.goal=goal.value;criteria.oninput=()=>detailDraft.criteria=criteria.value.split('\n').map(s=>s.trim()).filter(Boolean);
+      const save=btn(target==='formal'?'保存正式路线':'保存节点详情',act(async()=>{
+        if(editingNode)throw new Error('请先完成画布中的卡片编辑。');
+        if(!detailDraft.title.trim()||!detailDraft.goal.trim()||!detailDraft.criteria.length)throw new Error('请填写名称、目标和至少一条通过标准。');
+        if(target==='formal'&&!editing){localHistory=[structuredClone(data)];cursor=0;editing=true;}
+        Object.assign(node,structuredClone(detailDraft));detailEditing=false;detailDraft=null;changed();
+        await writeChain;if(target==='formal')await apply();
+      }),'primary');
+      content.append(field('名称',title),field('目标',goal),field('通过标准（每行一项）',criteria),save);
+    }else{
+      content.append(el('h3',{},node.title),el('h4',{},'目标'),el('p',{},node.goal),el('h4',{},'通过标准'),node.criteria.length?el('ol',{},node.criteria.map(c=>el('li',{},c))):el('p',{class:'muted'},'尚未填写通过标准'));
+      if(node.referenceQuotes?.length)content.append(el('h4',{},'材料原文引用'),...node.referenceQuotes.map(q=>el('blockquote',{},q)));
+    }
+    details.replaceChildren(el('header',{class:'node-detail-head'},el('h2',{},'节点详情'),controls),content);
   }
   function choose(id){if(editing){if(linkFrom&&linkFrom!==id){if(!data.edges.some(e=>e.from===linkFrom&&e.to===id))data.edges.push({from:linkFrom,to:id});linkFrom=null;changed();}else{selected=id;for(const [i,card] of [...nodeLayer.children].entries())card.classList.toggle('selected',data.nodes[i]?.id===id);renderHead();}}else{pinned=pinned===id?null:id;draw();}}
   function insertOnEdge(node,p){
@@ -120,7 +156,7 @@ export function routeView(container,tab,ctx){
   }
   function zoom(delta,x=stage.clientWidth/2,y=stage.clientHeight/2){const next=clamp(transform.z+delta,.35,2.2),ratio=next/transform.z;transform={x:x-(x-transform.x)*ratio,y:y-(y-transform.y)*ratio,z:next};applyView();renderHead();scheduleLayout();}
   stage.onwheel=e=>{if(!data||e.target.closest('textarea,input,.node-menu'))return;e.preventDefault();const r=stage.getBoundingClientRect();zoom(e.deltaY>0?-.08:.08,e.clientX-r.left,e.clientY-r.top);};
-  stage.onpointerdown=e=>{if(!data||e.target.closest('.graph-card')||e.button!==0)return;let x=e.clientX,y=e.clientY;stage.setPointerCapture(e.pointerId);stage.onpointermove=ev=>{transform.x+=ev.clientX-x;transform.y+=ev.clientY-y;x=ev.clientX;y=ev.clientY;applyView();};stage.onlostpointercapture=()=>{stage.onpointermove=null;scheduleLayout();};};
+  stage.onpointerdown=e=>{if(!data||e.target.closest('.graph-card')||e.button!==0)return;e.preventDefault();let x=e.clientX,y=e.clientY;stage.setPointerCapture(e.pointerId);stage.onpointermove=ev=>{transform.x+=ev.clientX-x;transform.y+=ev.clientY-y;x=ev.clientX;y=ev.clientY;applyView();};stage.onlostpointercapture=()=>{stage.onpointermove=null;scheduleLayout();};};
   stage.onclick=e=>{if(!e.target.closest('.graph-card')&&pinned){pinned=null;draw();}};
   stage.ondblclick=e=>{if(!editing||e.target.closest('.graph-card'))return;if(data.nodes.length>=30){notice('路线最多 30 个节点。',true);return;}const r=stage.getBoundingClientRect(),id=`node-${crypto.randomUUID()}`;data.nodes.push({id,title:'',goal:'',criteria:[]});positions[id]={x:(e.clientX-r.left-transform.x)/transform.z,y:(e.clientY-r.top-transform.y)/transform.z,w:235,h:156};selected=id;editingNode=id;changed();scheduleLayout();nodeLayer.querySelector('.editing-node input')?.focus();};
   stage.onkeydown=e=>{if(e.target.closest('input,textarea,select'))return;if(e.key==='Escape'){pinned=null;linkFrom=null;draw();}if(editing&&e.key==='Delete'){e.preventDefault();removeSelected();}if(editing&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'){e.preventDefault();void act(undo)(e.shiftKey?1:-1);}};

@@ -24,6 +24,31 @@ function learned(app:TeachingBackend,courseId:string){for(const id of ['A','B'])
 async function send(app:TeachingBackend,sessionId:string,text:string){const task=await command(app,{type:'message.send',sessionId,text});await app.scheduler.idle();return app.scheduler.list().find(t=>t.id===task.id)!;}
 
 describe('7A route and progression',()=>{
+  it('persists same-name session numbers across deletion, restart and legacy migration',async()=>{
+    const {app,root}=await setup();
+    const first=await command(app,{type:'session.open-main',courseId:'demo'});
+    const side1=(await command(app,{type:'session.open-side',sourceSessionId:first.session.id})).session;
+    const side2=(await command(app,{type:'session.open-side',sourceSessionId:first.session.id})).session;
+    expect(side1).toMatchObject({displayName:'侧聊 · 主教学',displayNumber:1});
+    expect(side2.displayNumber).toBe(2);
+    await command(app,{type:'side.delete',sessionId:side1.id,confirm:true});
+    await app.dispose();
+    const db=new Database(join(root,'data','teaching.sqlite'));
+    const stored=JSON.parse((db.prepare('SELECT data FROM sessions WHERE id=?').get(first.session.id) as {data:string}).data);
+    delete stored.view.displayName;delete stored.view.displayNumber;
+    db.prepare("DELETE FROM backend_objects WHERE kind='session-number' AND id=?").run(JSON.stringify(['demo','main','主教学']));
+    db.prepare('UPDATE sessions SET data=? WHERE id=?').run(JSON.stringify(stored),first.session.id);db.close();
+    const restored=new TeachingBackend(join(root,'data'));apps.push(restored);
+    const sessions=(await query(restored,{type:'session.list',courseId:'demo'})).sessions;
+    expect(sessions.find((s:any)=>s.id===first.session.id)).toMatchObject({displayName:'主教学',displayNumber:1});
+    const side3=(await command(restored,{type:'session.open-side',sourceSessionId:first.session.id})).session;
+    expect(side3).toMatchObject({displayName:'侧聊 · 主教学',displayNumber:3});
+    const teacher=(await command(restored,{type:'session.open-teacher',courseId:'demo',nodeId:'loop'})).session;
+    expect(teacher).toMatchObject({nodeTitle:'循环求和',displayName:'循环求和',displayNumber:1});
+    const job=await command(restored,{type:'message.send',sessionId:teacher.id,text:'你好'});
+    expect(Number.isFinite(Date.parse(job.submittedAt))).toBe(true);
+    await restored.scheduler.idle();
+  });
   it('COURSE-01/02/03/06: title/workspace only → Pi main tools → draft → explicit confirm',async()=>{
     const {app,workspace}=await setup(),main=await teaching(app,workspace);
     expect(app.store.course(main.courseId)).toMatchObject({title:'中文教学名称',goal:'',workspace});

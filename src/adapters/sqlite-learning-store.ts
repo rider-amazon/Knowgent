@@ -38,6 +38,11 @@ export class SqliteLearningStore implements PlanningStore {
       this.db.prepare('INSERT INTO routes VALUES (?,?)').run(seed.course.id, JSON.stringify(seed.route));
       for (const state of seed.states) this.setState(seed.course.id, state);
     });
+    this.transaction(() => {
+      for (const record of this.sessions()) {
+        if (!this.isSessionBlocked(record.view.id, record.view.courseId)) this.saveSession(record);
+      }
+    });
   }
   private one<T>(sql: string, id: string): T | undefined {
     const row = this.db.prepare(sql).get(id) as { data: string } | undefined;
@@ -78,7 +83,19 @@ export class SqliteLearningStore implements PlanningStore {
   sessions(): StoredSession[] { return this.many('SELECT data FROM sessions ORDER BY rowid'); }
   saveSession(record: StoredSession): void {
     if(this.isSessionBlocked(record.view.id,record.view.courseId))throw new Error('Session is being deleted');
-    this.db.prepare('INSERT INTO sessions VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(record.view.id, record.view.courseId, JSON.stringify(record));
+    this.transaction(() => {
+      const existing = this.one<StoredSession>('SELECT data FROM sessions WHERE id=?', record.view.id);
+      const source = record.view.sourceSessionId ? this.one<StoredSession>('SELECT data FROM sessions WHERE id=?', record.view.sourceSessionId) : undefined;
+      const nodeTitle = existing?.view.nodeTitle ?? record.spec.node?.title ?? source?.view.nodeTitle;
+      const base = existing?.view.displayName ?? record.view.displayName ?? (record.view.role === 'side'
+        ? `侧聊 · ${nodeTitle ?? '主教学'}` : record.view.role === 'main' ? '主教学' : nodeTitle ?? '节点教学');
+      const counterId = JSON.stringify([record.view.courseId, record.view.role, base]);
+      const count = this.object<number>('session-number', counterId) ?? 0;
+      const number = existing?.view.displayNumber ?? record.view.displayNumber ?? count + 1;
+      if (number > count) this.put('session-number', counterId, record.view.courseId, number);
+      Object.assign(record.view, { displayName: base, displayNumber: number, ...(nodeTitle ? { nodeTitle } : {}) });
+      this.db.prepare('INSERT INTO sessions VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(record.view.id, record.view.courseId, JSON.stringify(record));
+    });
   }
   saveSessionSnapshot(record: StoredSession, messages: ConversationMessage[]): void {
     this.transaction(() => {
