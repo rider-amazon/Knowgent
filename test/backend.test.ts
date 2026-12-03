@@ -24,6 +24,19 @@ function learned(app:TeachingBackend,courseId:string){for(const id of ['A','B'])
 async function send(app:TeachingBackend,sessionId:string,text:string){const task=await command(app,{type:'message.send',sessionId,text});await app.scheduler.idle();return app.scheduler.list().find(t=>t.id===task.id)!;}
 
 describe('7A route and progression',()=>{
+  it('keeps theme style independent from appearance and restores legacy settings',async()=>{
+    const {app,root}=await setup();
+    app.store.put('settings','global','',{theme:'dark',concurrency:3,revision:5});
+    expect(await query(app,{type:'settings.get'})).toMatchObject({themeStyle:'vercel',theme:'dark',revision:5});
+    expect(await app.execute({type:'settings.update',expectedRevision:5,patch:{themeStyle:'unknown'}})).toMatchObject({ok:false});
+    expect(app.settings.get().revision).toBe(5);
+    expect(await command(app,{type:'settings.update',expectedRevision:5,patch:{themeStyle:'caffeine'}})).toMatchObject({themeStyle:'caffeine',theme:'dark',concurrency:3,revision:6});
+    await command(app,{type:'settings.update',expectedRevision:6,patch:{theme:'system'}});
+    await app.dispose();
+    const restored=new TeachingBackend(join(root,'data'));apps.push(restored);
+    expect(await query(restored,{type:'settings.get'})).toMatchObject({themeStyle:'caffeine',theme:'system',concurrency:3,revision:7});
+    expect(await command(restored,{type:'settings.update',expectedRevision:7,patch:{themeStyle:'vercel'}})).toMatchObject({themeStyle:'vercel',theme:'system',revision:8});
+  });
   it('persists same-name session numbers across deletion, restart and legacy migration',async()=>{
     const {app,root}=await setup();
     const first=await command(app,{type:'session.open-main',courseId:'demo'});

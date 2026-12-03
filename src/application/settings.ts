@@ -6,7 +6,7 @@ import type { SqliteLearningStore } from '../adapters/sqlite-learning-store.ts';
 import type { ModelSelection } from './planning-ports.ts';
 import { configuredModel } from '../adapters/pi-model.ts';
 import { ApplicationError } from './errors.ts';
-export interface Settings {theme:'system'|'light'|'dark';concurrency:number;model?:ModelSelection;revision:number}
+export interface Settings {themeStyle:'vercel'|'caffeine';theme:'system'|'light'|'dark';concurrency:number;model?:ModelSelection;revision:number}
 export type SettingsProvider='deepseek'|'groq';
 function supportedProvider(provider:string):asserts provider is SettingsProvider {
   if(provider!=='deepseek'&&provider!=='groq')throw new ApplicationError('NOT_SUPPORTED','网页设置只支持 DeepSeek 和 Groq。');
@@ -15,7 +15,7 @@ export class LocalSettings {
   private updating=false;
   private readonly store:SqliteLearningStore;private readonly root:string;
   constructor(store:SqliteLearningStore,root:string){this.store=store;this.root=root;}
-  get():Settings{return this.store.object('settings','global') ?? {theme:'system',concurrency:2,revision:0};}
+  get():Settings{return {themeStyle:'vercel',...(this.store.object<Settings>('settings','global') ?? {theme:'system',concurrency:2,revision:0})};}
   private async auth():Promise<Record<string,unknown>>{try{return JSON.parse(await readFile(join(this.root,'auth.json'),'utf8'));}catch(e){if((e as NodeJS.ErrnoException).code==='ENOENT')return {};throw new Error('认证文件无法读取。');}}
   async view(){
     const auth=await this.auth(),settings=this.get();
@@ -33,6 +33,7 @@ export class LocalSettings {
     const before=this.get();if(before.revision!==revision)throw new ApplicationError('CONFLICT','设置已更新。');
     if(patch.concurrency!==undefined&&(!Number.isInteger(patch.concurrency)||patch.concurrency<1||patch.concurrency>16))throw new ApplicationError('INVALID_INPUT','并发数应为1至16的整数。');
     if(patch.theme!==undefined&&!['system','light','dark'].includes(patch.theme))throw new ApplicationError('INVALID_INPUT','主题无效。');
+    if(patch.themeStyle!==undefined&&!['vercel','caffeine'].includes(patch.themeStyle))throw new ApplicationError('INVALID_INPUT','主题风格无效。');
     if(patch.model){supportedProvider(patch.model.provider);if(!(await this.catalog()).getModel(patch.model.provider,patch.model.model))throw new ApplicationError('MODEL_NOT_CONFIGURED','所选供应商的本地目录中没有此模型。');}
     if(apiKeyProvider&&(!apiKey||(patch.model&&apiKeyProvider!==patch.model.provider)))throw new ApplicationError('INVALID_INPUT','密钥必须对应所选供应商。');
     if(this.get().revision!==revision)throw new ApplicationError('CONFLICT','设置已更新。');

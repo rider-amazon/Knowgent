@@ -264,13 +264,14 @@ function renderPreview(container,tab){
   void (async()=>{try{const result=await query({type:'file.preview',courseId:tab.courseId,path:tab.path});if(abort.signal.aborted)return;const data=bytes(result.base64);if(result.mime.startsWith('image/')){blob=URL.createObjectURL(new Blob([data],{type:result.mime}));content.replaceChildren(el('img',{src:blob,alt:tabTitle(tab)}));}else if(result.mime==='application/pdf')await pdfPreview(data,content,abort.signal);else{const text=new TextDecoder('utf-8',{fatal:true}).decode(data);content.replaceChildren(/\.md$/i.test(tab.path)?markdown(text):el('pre',{},text));}}catch(error){if(!abort.signal.aborted)content.replaceChildren(el('p',{class:'error-text'},`无法预览：${error.message}`));}})();
   return()=>{abort.abort();if(blob)URL.revokeObjectURL(blob);};
 }
-function applyTheme(value){document.documentElement.dataset.theme=value??'system';}
+function applyTheme(value,style='vercel'){document.documentElement.dataset.theme=value??'system';document.documentElement.dataset.themeStyle=style;}
 async function showSettings(){
   if(!connected){showConnect();return;}settings=await query({type:'settings.get'});
   const labels={deepseek:'DeepSeek',groq:'Groq'};
   const provider=el('select',{'aria-label':'模型供应商'},Object.entries(labels).map(([value,label])=>el('option',{value},label)));
   provider.value=settings.model?.provider==='groq'?'groq':'deepseek';
-  const theme=el('select',{'aria-label':'主题'},[['system','跟随系统'],['light','浅色'],['dark','深色']].map(([value,label])=>el('option',{value,selected:value===settings.theme},label)));
+  const themeStyle=el('select',{'aria-label':'主题风格'},[['vercel','Vercel'],['caffeine','Caffeine']].map(([value,label])=>el('option',{value,selected:value===(settings.themeStyle??'vercel')},label)));
+  const theme=el('select',{'aria-label':'明暗模式'},[['system','跟随系统'],['light','浅色'],['dark','深色']].map(([value,label])=>el('option',{value,selected:value===settings.theme},label)));
   const concurrency=el('input',{type:'number',min:1,max:16,value:settings.concurrency,'aria-label':'最大并发请求'});
   const model=el('select',{'aria-label':'模型 ID'}),secret=el('input',{type:'password',autocomplete:'off','aria-label':'API Key'});
   const secretLabel=field('API Key',secret),status=el('p',{class:'muted small'}),grants=el('div',{class:'grant-list'});
@@ -304,10 +305,10 @@ async function showSettings(){
   const saveButton=btn('保存设置',act(async()=>{
     const apiKey=secret.value.trim(),selectedProvider=provider.value;
     if(!model.value&&(apiKey||(settings.model&&settings.model.provider!==selectedProvider)))throw new Error('请先选择该供应商的模型。');
-    const patch={theme:theme.value,concurrency:Number(concurrency.value),...(model.value?{model:{provider:selectedProvider,model:model.value}}:{})};
-    saving=true;provider.disabled=model.disabled=secret.disabled=true;refreshControls();
-    try{settings=await command({type:'settings.update',expectedRevision:settings.revision,patch,...(apiKey?{apiKey,apiKeyProvider:selectedProvider}:{})});applyTheme(settings.theme);showKeyState();showSaved();}
-    finally{saving=false;provider.disabled=model.disabled=secret.disabled=false;refreshControls();}
+    const patch={themeStyle:themeStyle.value,theme:theme.value,concurrency:Number(concurrency.value),...(model.value?{model:{provider:selectedProvider,model:model.value}}:{})};
+    saving=true;themeStyle.disabled=theme.disabled=provider.disabled=model.disabled=secret.disabled=true;refreshControls();
+    try{settings=await command({type:'settings.update',expectedRevision:settings.revision,patch,...(apiKey?{apiKey,apiKeyProvider:selectedProvider}:{})});applyTheme(settings.theme,settings.themeStyle);showKeyState();showSaved();}
+    finally{saving=false;themeStyle.disabled=theme.disabled=provider.disabled=model.disabled=secret.disabled=false;refreshControls();}
   }),'primary');
   const test=btn('测试模型连接',act(async()=>{
     const selection={provider:provider.value,model:model.value};pending=true;refreshControls();
@@ -317,7 +318,7 @@ async function showSettings(){
       testError='';const task=await command({type:'settings.test',confirm:true,draft:{selection,apiKey:secret.value.trim()}});rememberTask(task);
     }catch(error){testError=error.message;}finally{pending=false;update();}
   }));
-  const dlg=modal('设置',el('div',{class:'form-stack'},field('主题',theme),field('最大并发请求',concurrency),field('模型供应商',provider),field('模型 ID',model),secretLabel,status,el('div',{class:'settings-tests'},test,resultLine),el('h3',{},'已授权文件'),grants),[btn('关闭',()=>dlg.close()),saveButton],()=>{secret.value='';keyDrafts.clear();cancelConfirmation?.();if(settingsTaskView===update)settingsTaskView=undefined;});
+  const dlg=modal('设置',el('div',{class:'form-stack'},field('主题风格',themeStyle),field('明暗模式',theme),field('最大并发请求',concurrency),field('模型供应商',provider),field('模型 ID',model),secretLabel,status,el('div',{class:'settings-tests'},test,resultLine),el('h3',{},'已授权文件'),grants),[btn('关闭',()=>dlg.close()),saveButton],()=>{secret.value='';keyDrafts.clear();cancelConfirmation?.();if(settingsTaskView===update)settingsTaskView=undefined;});
   function confirmActionAfterSettings(text){const answer=el('div',{class:'inline-confirm'},el('p',{},text));return new Promise(resolve=>{const done=ok=>{answer.remove();cancelConfirmation=undefined;resolve(ok);};cancelConfirmation=()=>done(false);answer.append(btn('取消',()=>done(false)),btn('明确发起测试',()=>done(true),'primary'));resultLine.after(answer);});}
   provider.onchange=()=>{cancelConfirmation?.();secret.value=keyDrafts.get(provider.value)??'';void loadModels();};
   model.onchange=()=>{cancelConfirmation?.();refreshControls();};
@@ -367,7 +368,7 @@ async function connect(token){
   controller?.abort();setToken(token);const state=await query({type:'backend.state',after:0});const saved=read(key,null);
   if(instance!==state.instanceId){graphCleanup?.();previewCleanup?.();ui=saved?.instance===state.instanceId?{...empty(),...saved.ui}:empty();instance=state.instanceId;sequence=0;tasks.clear();partials.clear();histories.clear();panes.clear();renderedTab='';}
   for(const task of state.tasks)rememberTask(task);for(const event of state.events)receive(event,true);sequence=state.sequence;
-  setConnection(true);sessionStorage.setItem('teacher-local-token',token);settings=await query({type:'settings.get'});applyTheme(settings.theme);
+  setConnection(true);sessionStorage.setItem('teacher-local-token',token);settings=await query({type:'settings.get'});applyTheme(settings.theme,settings.themeStyle);
   await refreshCatalog();renderAll(true);await refreshVisible();app.setAttribute('aria-busy','false');save();
   controller=new AbortController();void stream(controller);
 }

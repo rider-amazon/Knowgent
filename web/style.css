@@ -13,7 +13,7 @@ dialog{width:min(530px,calc(100vw - 26px));max-height:calc(100vh - 32px);border:
 @media(max-width:720px){.graph-hint{display:none}.top-crumb,.top-status{gap:6px}.chat-head,.content-head{padding:9px}.transcript{padding:13px 10px}.compose-area{padding-inline:8px}.shell{grid-template-columns:45px var(--left-width) 5px minmax(0,1fr) 5px var(--right-width)}.shell.hide-left{grid-template-columns:45px 0 0 minmax(0,1fr) 5px var(--right-width)}.shell.hide-side{grid-template-columns:45px var(--left-width) 5px minmax(0,1fr) 0 0}.shell.hide-left.hide-side{grid-template-columns:45px 0 0 minmax(0,1fr) 0 0}.rail{padding-inline:3px}.rail-button{width:32px;height:34px}}
 .settings-test-result{margin-top:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)}
 
-/* Vercel surfaces and typography; teaching status colors remain semantic. */
+/* Theme surfaces and typography; teaching status colors remain semantic. */
 .rail{background:var(--panel)}
 .rail-brand,.empty-mark,.chat-avatar{border-radius:var(--radius-xl)}
 .button,.rail-button,.icon-button,.course-group,.result-card,.graph-card,.code-wrap,.queue,.pdf-nav,.inline-confirm,.field input,.field textarea,.field select,.course-picker select{border-radius:var(--radius)}
@@ -24,13 +24,13 @@ dialog{width:min(530px,calc(100vw - 26px));max-height:calc(100vh - 32px);border:
 .rail-brand,.button.primary,.icon-button.emphasized,.send-button{color:var(--on-accent)}
 .button.primary:hover,.icon-button.emphasized:hover,.send-button:hover{background:color-mix(in oklch,var(--accent),var(--paper) 15%);color:var(--on-accent)}
 .markdown code,.file-preview pre{font-family:var(--font-mono)}
-.compose{box-shadow:var(--vercel-shadow-sm)}
-.graph-card{box-shadow:var(--vercel-shadow-xs)}
-dialog,.node-menu{background:var(--vercel-popover);box-shadow:var(--vercel-shadow-lg)}
+.compose{box-shadow:var(--theme-shadow-sm)}
+.graph-card{box-shadow:var(--theme-shadow-xs)}
+dialog,.node-menu{background:var(--theme-popover);box-shadow:var(--theme-shadow-lg)}
 dialog::backdrop{background:#0006}
 #notice{color:var(--on-accent)}
 #notice.error{color:var(--danger)}
-button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,[tabindex]:focus-visible{outline-color:var(--vercel-ring)}
+button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,[tabindex]:focus-visible{outline-color:var(--theme-ring)}
 
 .node-group{margin-left:10px}.node-group-title{display:flex;align-items:center;gap:7px;width:100%;border:0;background:none;text-align:left;padding:8px;border-radius:6px;font-size:13px;font-weight:650}.node-group-title:hover{background:var(--soft)}.node-group-title span{overflow-wrap:anywhere}.removed-node-title{text-decoration:line-through;color:var(--muted)}
 .panel-controls{flex-wrap:nowrap;gap:4px}.layout-button.active{color:var(--accent-ink);background:var(--accent-soft)}.layout-button.active .panel-fill{opacity:1}.left-grip{grid-column:3}.right-grip{grid-column:5}.shell.side-expanded>.main{display:none}.shell.side-expanded>.side{grid-column:4 / -1}
