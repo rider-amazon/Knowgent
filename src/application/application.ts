@@ -9,6 +9,7 @@ import type { ApplicationPersistence, LearningCoordinator, RuntimeOpenOptions, R
 import type { PlanningCoordinator } from './planning-ports.ts';
 import { passed, progressOf } from '../domain/planning.ts';
 import { ApplicationError } from './errors.ts';
+import {prepareTeacher,selectTeacherContext} from './teacher-context.ts';
 import { operationReceipt } from './operation-receipt.ts';
 
 export class TeachingApplication implements ApplicationApi {
@@ -62,6 +63,8 @@ export class TeachingApplication implements ApplicationApi {
     this.conversations.get(sessionId)!.push(message);
   }
 
+  private learnerBasis(courseId:string):string {try{return this.planning?.get(courseId).input.basis??'';}catch(e){if(e instanceof ApplicationError&&e.code==='NOT_FOUND')return '';throw e;}}
+
   private runtimeOptions(id: string): RuntimeOpenOptions {
     const extra=this.extraBindings?.(id) ?? {};
     if (this.stored.get(id)?.view.role === 'side') return { reference: this.stored.get(id)?.reference, allowEmpty: false, readFile:extra.readFile };
@@ -69,6 +72,7 @@ export class TeachingApplication implements ApplicationApi {
     return { reference: this.stored.get(id)?.reference, allowEmpty: (this.conversations.get(id)?.length ?? 0) === 0,
       ...(bindings ? { bindings: {
         ...extra,
+        readLearningProcess:(nodeId:string)=>{const record=this.stored.get(id)!;if(record.view.role!=='teacher')throw new ApplicationError('FORBIDDEN','仅当前 teacher 可读取选定报告。');const item=record.learningHistory?.find(h=>h.nodeId===nodeId);if(!item)throw new ApplicationError('FORBIDDEN','该节点没有本次选定的有效报告。');return {nodeId,title:item.title,reportId:item.report.id,sourceCriteria:item.criteria,learningProcess:item.report.payload.learningProcess??null,...(!item.report.payload.learningProcess?{legacy:'旧报告没有独立学习过程；以下为原始逐项理由与证据，不是新生成的过程记录。',criteria:item.report.payload.criteria}: {})};},
         readMainContext: () => {
           const view = this.sessions.get(id)!;
           if (view.role !== 'main') throw new ApplicationError('FORBIDDEN', '仅 main 可读取课程整体上下文。');
@@ -187,7 +191,7 @@ export class TeachingApplication implements ApplicationApi {
       const progress = progressOf(input.courseId, this.courses.route(input.courseId), this.courses.states(input.courseId));
       if (progress.status === 'not_ready') return this.failure(requestId, 'ROUTE_NOT_FROZEN', '请先审查并确认路线。');
       if (!progress.currentNodeId) return this.failure(requestId, 'CONFLICT', '当前路线已完成，没有待进入节点。');
-      return this.handleCommand({ type: 'session.open-teacher', courseId: input.courseId, nodeId: progress.currentNodeId }, requestId);
+      return this.handleCommand({ type: 'session.open-teacher', courseId: input.courseId, nodeId: progress.currentNodeId, ...(input.selection?{selection:input.selection}:{}) }, requestId);
     }
     if (input.type === 'session.open-main' || input.type === 'session.open-teacher') {
       const course = this.courses.course(input.courseId);
@@ -201,19 +205,21 @@ export class TeachingApplication implements ApplicationApi {
         const before = route.nodes.slice(0, route.nodes.indexOf(node));
         if (before.some((item) => !passed(states.find((state) => state.nodeId === item.id)))) return this.failure(requestId, 'PREREQUISITE_NOT_MET', '前面的节点尚未验证通过；可继续学习或明确确认跳过。');
       }
+      const basis=this.learnerBasis(course.id);
+      const preparation=node?prepareTeacher(course,route,this.courses.states(course.id),this.learning?.reports(course.id)??[],node.id,basis,this.courses):undefined;
+      const handoff=preparation?selectTeacherContext(preparation,input.type==='session.open-teacher'?input.selection:undefined):undefined;
       const session: SessionView = {
         id: randomUUID(), courseId: course.id, routeVersion: route.version, createdAt: new Date().toISOString(),
         role: input.type === 'session.open-main' ? 'main' : 'teacher', status: 'open',
         ...(node ? { nodeId: node.id } : {}),
       };
       const state = node ? this.courses.states(course.id).find((item) => item.nodeId === node.id) : undefined;
-      const matchingReports = this.learning?.reports(course.id).filter((report) => report.routeVersion === route.version).map((report) => report.id) ?? [];
-      const relatedEvidence = node ? this.learning?.evidence(course.id).filter((item) => item.nodeId === node.id && matchingReports.includes(item.reportId)).slice(-3).map((item) => ({ criterion: item.criterion, quote: item.quote })) : undefined;
-      const record: StoredSession = { view: session, ...(state ? { stateRevision: state.revision } : {}), spec: {
-        role: session.role, course: { goal: course.goal, depth: course.depth },
+      const record: StoredSession = { view: session, ...(handoff?{learningHistory:handoff.learningHistory}:{}), ...(state ? { stateRevision: state.revision } : {}), spec: {
+        role: session.role, course: { goal: course.goal, depth: course.depth, basis },
+        ...(handoff?{previousLearning:handoff.previousLearning}:{}),
         fixture: course.fixture,
         ...(node ? { node: { title: node.title, goal: node.goal, criteria: [...node.criteria], ...(node.referenceQuotes?.length ? { referenceQuotes: [...node.referenceQuotes] } : {}) } } : {}),
-        ...(state && this.learning ? { learningState: { progress: state.progress === '未开始' ? '学习中' : state.progress, mastery: state.mastery }, relatedEvidence } : {}),
+        ...(state && this.learning ? { learningState: { progress: state.progress === '未开始' ? '学习中' : state.progress, mastery: state.mastery }, relatedEvidence: [] } : {}),
         ...(node?.dependencies?.length ? { prerequisites: route.nodes.filter((item) => node.dependencies!.includes(item.id)).map((item) => {
           const prerequisite = this.courses.states(course.id).find((entry) => entry.nodeId === item.id)!;
           return { title: item.title, progress: prerequisite.progress, mastery: prerequisite.mastery };
@@ -227,6 +233,7 @@ export class TeachingApplication implements ApplicationApi {
         this.stored.set(session.id, record);
         const reference = await this.runtime.open(session.id, record.spec, this.runtimeOptions(session.id));
         if (reference) record.reference = reference;
+        if(preparation){const current=prepareTeacher(this.courses.course(course.id)!,this.courses.route(course.id),this.courses.states(course.id),this.learning?.reports(course.id)??[],node!.id,this.learnerBasis(course.id),this.courses);if(current.fingerprint!==preparation.fingerprint)throw new ApplicationError('CONFLICT','创建期间教学依据变化，请重新确认。');}
         if (this.learning) this.learning.register(record);
         else this.persistence?.saveSession(record);
         this.activeRuntime.add(session.id);
@@ -395,6 +402,7 @@ export class TeachingApplication implements ApplicationApi {
     const course = this.courses.course(input.courseId);
     if (!course) return this.failure(requestId, 'NOT_FOUND', '课程不存在。');
     let data: QueryOutput;
+    if(input.type==='teacher.prepare'){const course=this.courses.course(input.courseId);if(!course)throw new ApplicationError('NOT_FOUND','课程不存在。');const route=this.courses.route(course.id),states=this.courses.states(course.id),nodeId=input.nodeId??progressOf(course.id,route,states).currentNodeId;if(!nodeId)throw new ApplicationError('CONFLICT','没有待进入节点。');return {ok:true,requestId,data:{kind:'teacher-preparation',preparation:prepareTeacher(course,route,states,this.learning?.reports(course.id)??[],nodeId,this.learnerBasis(course.id),this.courses)}};}
     switch (input.type) {
       case 'course.get': data = { kind: 'course', course }; break;
       case 'route.get': {

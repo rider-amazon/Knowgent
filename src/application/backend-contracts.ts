@@ -30,6 +30,7 @@ export const BackendCommandSchema=Type.Union([CommandSchema,
   Type.Object({...req,type:Type.Literal('side.delete'),sessionId:id,confirm:Type.Literal(true)},opt),
 ]);
 export const BackendQuerySchema=Type.Union([QuerySchema,
+  Type.Object({...req,type:Type.Literal('teacher.prepare'),courseId:id,nodeId:Type.Optional(id)},opt),
   Type.Object({...req,type:Type.Literal('workspace.browse'),path:id},opt),
   Type.Object({...req,type:Type.Literal('editor.get'),courseId:id,target},opt),
   Type.Object({...req,type:Type.Literal('layout.get'),courseId:id},opt),

@@ -7,12 +7,13 @@ import type { PlanningView, ProgressView } from '../domain/planning.ts';
 
 const text = Type.String({ minLength: 1, maxLength: 20000, pattern: '\\S' });
 const id = Type.String({ minLength: 1, maxLength: 200, pattern: '\\S' });
+const teacherSelection=Type.Object({fingerprint:Type.String({minLength:1,maxLength:200}),reports:Type.Record(Type.String(),Type.Union([Type.String({minLength:1,maxLength:200}),Type.Null()]))},{additionalProperties:false});
 const request = { requestId: Type.Optional(id) };
 const options = { additionalProperties: false };
 
 export const CommandSchema = Type.Union([
   Type.Object({ ...request, type: Type.Literal('session.open-main'), courseId: id }, options),
-  Type.Object({ ...request, type: Type.Literal('session.open-teacher'), courseId: id, nodeId: id }, options),
+  Type.Object({ ...request, type: Type.Literal('session.open-teacher'), courseId: id, nodeId: id, selection:Type.Optional(teacherSelection) }, options),
   Type.Object({ ...request, type: Type.Literal('session.open-side'), sourceSessionId: id }, options),
   Type.Object({ ...request, type: Type.Literal('session.resume'), sessionId: id }, options),
   Type.Object({ ...request, type: Type.Literal('message.send'), sessionId: id, text }, options),
@@ -24,12 +25,13 @@ export const CommandSchema = Type.Union([
   Type.Object({ ...request, type: Type.Literal('route.generate'), courseId: id, expectedRevision: Type.Integer({ minimum: 1 }) }, options),
   Type.Object({ ...request, type: Type.Literal('route.edit'), courseId: id, expectedRevision: Type.Integer({ minimum: 1 }), draft: DraftSchema }, options),
   Type.Object({ ...request, type: Type.Literal('route.confirm'), courseId: id, expectedRevision: Type.Integer({ minimum: 1 }), confirm: Type.Literal(true) }, options),
-  Type.Object({ ...request, type: Type.Literal('session.next'), courseId: id }, options),
+  Type.Object({ ...request, type: Type.Literal('session.next'), courseId: id, selection:Type.Optional(teacherSelection) }, options),
   Type.Object({ ...request, type: Type.Literal('node.skip'), courseId: id, nodeId: id, expectedRevision: Type.Integer({ minimum: 0 }), confirm: Type.Literal(true) }, options),
 ]);
 export type Command = Static<typeof CommandSchema>;
 
 export const QuerySchema = Type.Union([
+  Type.Object({...request,type:Type.Literal('teacher.prepare'),courseId:id,nodeId:Type.Optional(id)},options),
   Type.Object({ ...request, type: Type.Literal('course.list') }, options),
   Type.Object({ ...request, type: Type.Literal('course.get'), courseId: id }, options),
   Type.Object({ ...request, type: Type.Literal('route.get'), courseId: id }, options),
@@ -80,7 +82,7 @@ export type CommandOutput = { kind: 'session'; session: SessionView }
   | { kind: 'planning'; planning: PlanningView }
   | { kind: 'route'; route: RouteView }
   | { kind: 'progress'; progress: ProgressView };
-export type QueryOutput = { kind: 'course'; course: CourseView }
+export type QueryOutput = {kind:'teacher-preparation';preparation:import('./teacher-context.ts').TeacherPreparation} | { kind: 'course'; course: CourseView }
   | { kind: 'route'; route: RouteView }
   | { kind: 'states'; states: NodeStateView[] }
   | { kind: 'sessions'; sessions: SessionView[] }
@@ -119,6 +121,7 @@ export interface ApplicationApi {
 }
 
 export interface CourseReader {
+  routeAtVersion?(courseId:string,version:number):RouteView|undefined;
   course(courseId: string): CourseView | undefined;
   route(courseId: string): RouteView | undefined;
   states(courseId: string): NodeStateView[];
@@ -126,7 +129,8 @@ export interface CourseReader {
 export interface RuntimeSessionSpec {
   role: 'main' | 'teacher' | 'side';
   sourceRole?: 'main' | 'teacher';
-  course: Pick<CourseView, 'goal' | 'depth'>;
+  course: Pick<CourseView, 'goal' | 'depth'> & {basis?:string};
+  previousLearning?:ReturnType<typeof import('./teacher-context.ts').selectTeacherContext>['previousLearning'];
   node?: Omit<NodeDefinition, 'id'>;
   learningState?: Pick<NodeStateView, 'progress' | 'mastery'>;
   relatedEvidence?: Array<{ criterion: number; quote: string }>;

@@ -1,8 +1,15 @@
 import { Type, type Static } from 'typebox';
 import type { NodeStateView } from './types.ts';
 
+export const LearningProcessSchema = Type.Array(Type.Object({
+  topic: Type.String({minLength:1,maxLength:2000}),
+  observation: Type.String({minLength:1,maxLength:4000}),
+  evidence: Type.Array(Type.Object({entryId:Type.String({minLength:1,maxLength:200}),quote:Type.String({minLength:1,maxLength:4000})},{additionalProperties:false}),{maxItems:10}),
+},{additionalProperties:false}),{maxItems:60,description:'按教学发生顺序记录知识主题、学生实际理解、错误、提示和纠正；不凭空推断掌握，学生判断附原话证据。'});
 export const ReportPayloadSchema = Type.Object({
   activityCompleted: Type.Boolean(),
+  completionSummary: Type.Optional(Type.String({minLength:1,maxLength:4000})),
+  learningProcess: Type.Optional(LearningProcessSchema),
   criteria: Type.Array(Type.Object({
     index: Type.Integer({ minimum: 0 }),
     outcome: Type.Union([Type.Literal('met'), Type.Literal('not_met'), Type.Literal('not_tested')]),

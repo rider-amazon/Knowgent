@@ -44,3 +44,5 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .chat-heading h2{line-height:22px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .chat-heading p{line-height:18px}
 .chat-head>.tool-row{flex-wrap:nowrap}
+
+dialog.teacher-create-dialog[open]{display:flex;flex-direction:column;width:min(760px,calc(100vw - 32px));max-height:calc(100vh - 40px)}.teacher-create-dialog .modal-head,.teacher-create-dialog .modal-actions{flex-shrink:0;padding:16px 20px}.teacher-create-dialog .modal-body{min-height:0;overflow:auto;padding:18px 20px}.handoff-node{border:1px solid var(--border);border-radius:var(--radius);padding:14px;display:flex;flex-direction:column;gap:10px}.handoff-node details{margin-top:10px}.handoff-node summary{cursor:pointer;font-weight:600}.handoff-node input[type=checkbox]{width:auto;min-height:0}.teacher-create-dialog textarea[readonly]{background:var(--soft);resize:vertical}

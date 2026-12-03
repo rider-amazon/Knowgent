@@ -90,7 +90,7 @@ describe('模型实际可见的侧聊上下文与权限', () => {
   it('继承曾成功submit的teacher历史，强制调用和恢复后都不能重获写权限', async () => {
     const f = await fixture('teacher');
     f.provider.setResponses([
-      fauxAssistantMessage(fauxToolCall('submit_report', { activityCompleted: true, criteria: [{ index: 0, assessment: 'student_answer_meets_standard', reason: '来源正式回合', evidence: [{ entryId: 'x', quote: '6' }] }] }), { stopReason: 'toolUse' }),
+      fauxAssistantMessage(fauxToolCall('submit_report', { completionSummary:'来源节点完成情况',learningProcess:[],activityCompleted: true, criteria: [{ index: 0, assessment: 'student_answer_meets_standard', reason: '来源正式回合', evidence: [{ entryId: 'x', quote: '6' }] }] }), { stopReason: 'toolUse' }),
       fauxAssistantMessage('SOURCE_SUBMITTED'),
     ]);
     await f.runtime.send('source', '显式结束', () => {}, { mode: 'finish' }); expect(f.submit).toHaveBeenCalledTimes(1);

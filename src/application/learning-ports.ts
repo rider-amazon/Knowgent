@@ -6,6 +6,7 @@ export interface RuntimeReference { sessionId: string; file: string }
 export interface StoredSession {
   view: SessionView;
   spec: RuntimeSessionSpec;
+  learningHistory?:ReturnType<typeof import('./teacher-context.ts').selectTeacherContext>['learningHistory'];
   reference?: RuntimeReference;
   stateRevision?: number;
 }
@@ -31,6 +32,7 @@ export interface LearningStore extends ApplicationPersistence, CourseReader {
   close(): void;
 }
 export interface RuntimeBindings {
+  readLearningProcess?(nodeId:string):unknown;
   suggestFinish?():unknown;
   plan?(input: unknown): Promise<unknown>;
   propose?(input: unknown): Promise<unknown>;

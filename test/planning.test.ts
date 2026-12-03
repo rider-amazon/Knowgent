@@ -43,7 +43,8 @@ async function freeze(app: ApplicationApi, courseId: string) {
   return data.route.nodes;
 }
 async function next(app: ApplicationApi, courseId: string): Promise<string> {
-  const data = await execute(app, { type: 'session.next', courseId });
+  const preparation=app.query({type:'teacher.prepare',courseId});if(!preparation.ok||preparation.data.kind!=='teacher-preparation')throw new Error('Missing preparation');const p=preparation.data.preparation;
+  const data = await execute(app, { type: 'session.next', courseId,selection:{fingerprint:p.fingerprint,reports:Object.fromEntries(p.predecessors.map(n=>[n.node.id,n.reports[0]?.report.id??null]))} });
   if (data.kind !== 'session') throw new Error('Expected session'); return data.session.id;
 }
 async function main(app: ApplicationApi, courseId: string): Promise<string> {

@@ -23,7 +23,9 @@ const HELP = `/help                  查看命令
 /sessions              列出会话
 /main                  创建 main 会话并选中
 /teacher [节点ID]      创建 teacher；省略节点时进入当前节点
-/next                  按路线进入当前待完成节点
+/teacher-context [节点ID] 查看创建资料和有效报告候选
+/teacher-create JSON    用准备结果的 nodeId、selection 明确创建 teacher
+/next                  按路线进入当前待完成节点（有前序报告时需明确选择）
 /side [来源会话ID]     从指定或当前main/teacher创建侧聊并选中
 /resume 会话ID         恢复已保存的侧聊并选中
 /back                  从侧聊返回来源会话（可查看已关闭历史）
@@ -117,6 +119,8 @@ export async function runCli(app: ApplicationApi, input: Readable, output: Writa
         show(await app.execute({ type: 'node.skip', courseId, nodeId: argument, expectedRevision: Number(extra[0]), confirm: true })); continue;
       }
       if (command === '/main') { show(await app.execute({ type: 'session.open-main', courseId })); continue; }
+      if(command==='/teacher-context'){show(app.query({type:'teacher.prepare',courseId,...(argument?{nodeId:argument}:{})}));continue;}
+      if(command==='/teacher-create'){try{show(await app.execute({...JSON.parse(value.slice(command.length).trim()),type:'session.open-teacher',courseId}));}catch{line('请输入包含 nodeId、selection 的 JSON。');}continue;}
       if (command === '/next') { show(await app.execute({ type: 'session.next', courseId })); continue; }
       if (command === '/teacher') {
         if (extra.length) { line('用法：/teacher [节点ID]'); continue; }

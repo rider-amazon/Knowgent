@@ -61,7 +61,7 @@ function originalEvidence(context: { messages: unknown[] }, answer: string) {
 }
 async function answerAndFinish(f: Awaited<ReturnType<typeof fixture>>, answer: string, assessment: Assessment) {
   f.provider.setResponses([(context) => {
-    expect(getCurrentTools(context.messages).map((tool) => tool.name).sort()).toEqual(['read_current_node', 'read_observations']);
+    expect(getCurrentTools(context.messages).map((tool) => tool.name).sort()).toEqual(['read_current_node', 'read_learning_process', 'read_observations']);
     expect(getCurrentSystemPrompt(context.messages)).toContain('拒绝回答');
     return fauxAssistantMessage('请按标准展示作答。');
   }]);
@@ -71,7 +71,7 @@ async function answerAndFinish(f: Awaited<ReturnType<typeof fixture>>, answer: s
       expect(getCurrentTools(context.messages).map((tool) => tool.name)).toContain('submit_report');
       return fauxAssistantMessage(fauxToolCall('read_observations', {}), { stopReason: 'toolUse' });
     },
-    (context) => fauxAssistantMessage(fauxToolCall('submit_report', { activityCompleted: assessment !== 'no_student_answer', criteria: [{ index: 0, assessment, reason: '按原始学生作答观察', evidence: originalEvidence(context, answer) }] }), { stopReason: 'toolUse' }),
+    (context) => fauxAssistantMessage(fauxToolCall('submit_report', { completionSummary:'本次教学完成情况',learningProcess:[],activityCompleted: assessment !== 'no_student_answer', criteria: [{ index: 0, assessment, reason: '按原始学生作答观察', evidence: originalEvidence(context, answer) }] }), { stopReason: 'toolUse' }),
     fauxAssistantMessage('不可信模型收尾：我宣布所有标准已验证并已合并。'),
   ]);
   const output = await execute(f.app, { type: 'session.finish', sessionId: f.teacher });
@@ -84,7 +84,7 @@ describe('真实适配分支的回合权限和正式回执', () => {
     f.provider.setResponses([
       (context) => {
         expect(getCurrentTools(context.messages).map((tool) => tool.name)).not.toContain('submit_report');
-        return fauxAssistantMessage(fauxToolCall('submit_report', { activityCompleted: true, criteria: [{ index: 0, assessment: 'student_answer_meets_standard', reason: '越权', evidence: [] }] }), { stopReason: 'toolUse' });
+        return fauxAssistantMessage(fauxToolCall('submit_report', { completionSummary:'本次教学完成情况',learningProcess:[],activityCompleted: true, criteria: [{ index: 0, assessment: 'student_answer_meets_standard', reason: '越权', evidence: [] }] }), { stopReason: 'toolUse' });
       },
       fauxAssistantMessage('未提交，请显式使用结束操作。'),
     ]);

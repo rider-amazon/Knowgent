@@ -4,6 +4,8 @@ import { join, extname, dirname, isAbsolute } from 'node:path';
 import { Check } from 'typebox/value';
 import { Type } from 'typebox';
 import { BackendCommandSchema, BackendQuerySchema } from './backend-contracts.ts';
+import {prepareTeacher} from './teacher-context.ts';
+import {progressOf} from '../domain/planning.ts';
 import { TeachingApplication } from './application.ts';
 import { SqliteLearningStore } from '../adapters/sqlite-learning-store.ts';
 import { PiLearningRuntime } from '../adapters/pi-learning-runtime.ts';
@@ -164,6 +166,7 @@ export class TeachingBackend {
       switch(c.type){
         case 'workspace.browse':{const path=c.path;if(!path||!isAbsolute(path))throw new ApplicationError('INVALID_INPUT','请输入绝对文件夹路径。');const current=await realpath(path);await this.files.assertPublic(current);const entries=await readdir(current,{withFileTypes:true});data={path:current,parent:dirname(current)===current?null:dirname(current),directories:entries.filter(entry=>entry.isDirectory()&&!entry.name.startsWith('.')).map(entry=>entry.name).sort((a,b)=>a.localeCompare(b,'zh-CN')).slice(0,500).map(name=>({name,path:join(current,name)}))};break;}
         case 'backend.state':data={instanceId:this.instanceId,sequence:this.sequence,gap:(c.after??0)<(this.events[0]?.sequence??1)-1,events:this.events.filter(e=>e.sequence>(c.after??0)),tasks:this.scheduler.list()};break;
+        case 'teacher.prepare':{const course=this.course(c.courseId),route=this.store.route(c.courseId),states=this.store.states(c.courseId);const nodeId=c.nodeId??progressOf(c.courseId,route,states).currentNodeId;if(!nodeId)throw new ApplicationError('CONFLICT','没有待进入节点。');data=prepareTeacher(course,route,states,this.store.reports(c.courseId),nodeId,this.store.planning(c.courseId)?.input.basis??'',this.store);break;}
         case 'editor.get':data=this.revisions.get(c.courseId,c.target)??null;break;
         case 'layout.get':data=this.store.object('layout',c.courseId)??null;break;
         case 'route.diff':{const proposal=this.revisions.get(c.courseId,'proposal'),formal=this.store.route(c.courseId),canvas=proposal?.history[proposal.cursor];const before=formal?.nodes??[],after=canvas?.nodes??[];data={formal,proposal:canvas,status:proposal?.status,revision:proposal?.revision,added:after.filter(n=>!before.some(b=>b.id===n.id)),removed:before.filter(n=>!after.some(a=>a.id===n.id)),changed:after.filter(n=>{const b=before.find(b=>b.id===n.id);return b&&(b.title!==n.title||b.goal!==n.goal||JSON.stringify(b.criteria)!==JSON.stringify(n.criteria));}),orderChanged:JSON.stringify(before.map(n=>n.id))!==JSON.stringify(after.map(n=>n.id))};break;}
