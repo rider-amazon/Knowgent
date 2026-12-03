@@ -22,7 +22,7 @@ export async function createModelRuntime(root: string) {
     name: '魔搭 ModelScope', api: 'openai-completions',
     baseUrl: 'https://api-inference.modelscope.cn/v1', apiKey: '${MODELSCOPE_API_KEY}', authHeader: true,
     // IDs checked against ModelScope's public /v1/models; no paid provider suffixes.
-    models: ['DeepSeek-V4.1-Flash-1017', 'DeepSeek-V4.1-Flash', 'DeepSeek-V4-Pro-0813', 'DeepSeek-V4-Pro', 'DeepSeek-V4-Flash-0731'].map(name => ({
+    models: [...['DeepSeek-V4.1-Flash-1017', 'DeepSeek-V4.1-Flash', 'DeepSeek-V4-Pro-0813', 'DeepSeek-V4-Pro', 'DeepSeek-V4-Flash-0731'].map(name => ({
       id: `deepseek-ai/${name}`, name, reasoning: true, input: ['text'] as ['text'],
       contextWindow: 1000000, maxTokens: 384000,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -30,7 +30,14 @@ export async function createModelRuntime(root: string) {
         maxTokensField: 'max_tokens' as const, thinkingFormat: 'deepseek' as const,
         requiresReasoningContentOnAssistantMessages: true, supportsStrictMode: false,
         supportsLongCacheRetention: false },
-    })),
+    })), {
+      id: 'Qwen/Qwen3.8-27B', name: 'Qwen3.8-27B', reasoning: true, input: ['text'],
+      contextWindow: 131042, maxTokens: 16384,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      compat: { supportsStore: false, supportsDeveloperRole: false, supportsReasoningEffort: false,
+        maxTokensField: 'max_tokens', thinkingFormat: 'qwen', supportsStrictMode: false,
+        supportsLongCacheRetention: false },
+    }],
   });
   return runtime;
 }
