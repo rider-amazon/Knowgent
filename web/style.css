@@ -48,3 +48,8 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 dialog.teacher-create-dialog[open]{display:flex;flex-direction:column;width:min(760px,calc(100vw - 32px));max-height:calc(100vh - 40px)}.teacher-create-dialog .modal-head,.teacher-create-dialog .modal-actions{flex-shrink:0;padding:16px 20px}.teacher-create-dialog .modal-body{min-height:0;overflow:auto;padding:18px 20px}.handoff-node{border:1px solid var(--border);border-radius:var(--radius);padding:14px;display:flex;flex-direction:column;gap:10px}.handoff-node details{margin-top:10px}.handoff-node summary{cursor:pointer;font-weight:600}.handoff-node input[type=checkbox]{width:auto;min-height:0}.teacher-create-dialog textarea[readonly]{background:var(--soft);resize:vertical}
 
 .workspace-field{flex-wrap:wrap}.workspace-field input{flex:1 1 180px;min-width:0;width:auto}.workspace-field .button{flex-shrink:0}
+
+/* PNG brand artwork provides its own shape and surface. Keep the layout slots. */
+.rail-brand,.empty-mark,.chat-avatar.brand-avatar{background:none;border:0;border-radius:0;box-shadow:none}
+.brand-logo{display:inline-block;flex:none;vertical-align:middle;line-height:0;background:none;border:0;border-radius:0;box-shadow:none;filter:none}
+.brand-logo img{display:block;width:100%;height:100%;object-fit:contain;background:none;border:0;border-radius:0;box-shadow:none;filter:none}

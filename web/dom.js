@@ -1,3 +1,5 @@
+import { brandLogo } from './brand.js';
+
 export function el(tag, props={}, ...children) {
   const node=document.createElement(tag);
   for(const [key,value] of Object.entries(props)) {
@@ -11,7 +13,6 @@ export function el(tag, props={}, ...children) {
   return node;
 }
 const paths={
-  logo:'M3 5h7l2 2 2-2h7v14h-7l-2 2-2-2H3z M12 7v14 M6 9h3m-3 4h3m6-4h3m-3 4h3',
   plus:'M12 5v14M5 12h14', chat:'M4 4h16v12H9l-5 4z M8 8h8m-8 4h5',
   files:'M3 6h7l2 2h9v11H3z', graph:'M5 6h4v4H5zm10 8h4v4h-4z M9 8h4v8h2',
   gear:'M9 3h6l1 3 3 1 2 4-2 3v3l-4 3-3-1-3 1-4-3v-3l-2-3 2-4 3-1z M15 12a3 3 0 1 0-6 0 3 3 0 1 0 6 0',
@@ -27,6 +28,7 @@ const paths={
   minus:'M5 12h14', focus:'M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5', restore:'M4 9h5V4m6 0v5h5M4 15h5v5m6 0v-5h5', link:'M10 7l2-2a4 4 0 1 1 6 6l-3 3m-1 3-2 2a4 4 0 1 1-6-6l3-3m-1 6 8-8',
 };
 export function icon(name,size=18){
+  if(name==='logo')return brandLogo(size);
   const ns='http://www.w3.org/2000/svg', svg=document.createElementNS(ns,'svg');
   for(const [k,v] of Object.entries({viewBox:'0 0 24 24',width:size,height:size,fill:'none',stroke:'currentColor','stroke-width':1.65,'stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'}))svg.setAttribute(k,v);
   if(name==='left'||name==='panel'){

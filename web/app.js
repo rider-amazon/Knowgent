@@ -1,3 +1,4 @@
+import { syncBrandTheme } from './brand.js';
 import { query,command,setToken,consumeEvents,selectWorkspaceFolder } from './api.js';
 import { el,icon,ib,btn,badge,field,modal,confirmAction,notice,act } from './dom.js';
 import { markdown,bytes,pdfPreview } from './content.js';
@@ -72,7 +73,7 @@ function taskStatus(id){const list=taskFor(id);return list.find(t=>t.status==='r
 function setNav(nav){ui.nav=nav;if(narrow.matches){ui.narrowLeft=true;ui.narrowSide=false;}else ui.leftOpen=true;renderRail();renderLeft();renderShell();save();}
 function renderRail(){
   const nav=(glyph,label,active,fn)=>ib(glyph,label,fn,{class:`rail-button${active?' active':''}`,'aria-pressed':active?'true':'false'});
-  rail.replaceChildren(el('div',{class:'rail-brand',title:'Knowgent'},icon('logo',22)),ib('plus','新建教学',act(createTeaching),{class:'rail-button create'}),el('div',{class:'rail-divider'}),nav('chat','教学会话',ui.nav==='chat',()=>setNav('chat')),nav('files','工作区文件',ui.nav==='files',()=>setNav('files')),nav('graph','教学节点图',activeTab()?.type==='route',()=>ui.course?openRoute(ui.course,'formal'):notice('先从左侧选择一项教学。')),el('div',{class:'rail-spacer'}),nav('gear','设置',false,act(showSettings)));
+  rail.replaceChildren(el('div',{class:'rail-brand',title:'Knowgent'},icon('logo',36)),ib('plus','新建教学',act(createTeaching),{class:'rail-button create'}),el('div',{class:'rail-divider'}),nav('chat','教学会话',ui.nav==='chat',()=>setNav('chat')),nav('files','工作区文件',ui.nav==='files',()=>setNav('files')),nav('graph','教学节点图',activeTab()?.type==='route',()=>ui.course?openRoute(ui.course,'formal'):notice('先从左侧选择一项教学。')),el('div',{class:'rail-spacer'}),nav('gear','设置',false,act(showSettings)));
 }
 function selectCourse(id){ui.course=id;renderLeft();renderTabs();save();}
 function renderLeft(){
@@ -150,7 +151,7 @@ function closeTab(id){ui.tabs=ui.tabs.filter(t=>t.id!==id);repairTabs();selectTa
 const tabTitle=t=>t.type==='session'?(t.sessionId?name(sessions.get(t.sessionId)):'新会话'):t.type==='file'?t.path.split(/[\\/]/).at(-1):t.target==='formal'?'正式路线':t.target==='proposal'?'修订提案':'路线草案';
 function tabItem(label,glyph,active,select,close){return el('div',{class:`tab${active?' selected':''}`},el('button',{type:'button',class:'tab-label',role:'tab','aria-selected':active?'true':'false',onclick:select,title:label},icon(glyph,15),el('span',{},label)),ib('close',`关闭标签：${label}`,close,{class:'icon-button tab-close'}));}
 function renderTabs(){tabsEl.replaceChildren(...ui.tabs.map(t=>tabItem(tabTitle(t),t.type==='session'?'chat':t.type==='route'?'graph':'file',t.id===ui.active,()=>selectTab(t.id),()=>closeTab(t.id))),ib('plus','新增会话标签槽',()=>{const id=`slot-${crypto.randomUUID()}`;ui.tabs.push({id,type:'session',sessionId:null});selectTab(id);},{class:'icon-button tab-add'}));}
-function emptyState(title,description,actions=[]){return el('div',{class:'empty-state'},el('div',{class:'empty-mark'},icon('logo',30)),el('p',{class:'eyebrow'},'Knowgent'),el('h1',{},title),el('p',{},description),el('div',{class:'empty-actions'},actions));}
+function emptyState(title,description,actions=[]){return el('div',{class:'empty-state'},el('div',{class:'empty-mark'},icon('logo',62)),el('p',{class:'eyebrow'},'Knowgent'),el('h1',{},title),el('p',{},description),el('div',{class:'empty-actions'},actions));}
 function renderAll(force=false){renderRail();renderLeft();renderTabs();renderMain(force);renderSide();renderShell();}
 function renderMain(force=false){
   const tab=activeTab(), identity=`${tab?.id}:${tab?.sessionId??''}`;
@@ -168,7 +169,7 @@ function renderSide(){
 function conversation(s,side=false){
   const current=panes.get(s.id);if(current?.root.isConnected)return current.root;
   const c=courses.get(s.courseId),messages=el('div',{class:'messages',role:'log','aria-label':'消息记录'}),transcript=el('div',{class:'transcript'},messages),compose=el('div',{class:'compose'}),queue=el('div',{class:'queue'}),attachmentRow=el('div',{class:'attachments'});
-  const info=el('div',{class:'chat-heading'},el('div',{class:'chat-avatar'},icon(side?'branch':s.role==='main'?'logo':'file',20)),el('div',{class:'chat-heading-text'},el('h2',{},side?'侧边聊天':name(s)),el('p',{},side?`${c?.title??'教学'} · 来源：${name(sessions.get(s.sourceSessionId))}`:`${c?.title??'教学'} · ${s.role==='teacher'?`路线 v${s.routeVersion}`:roleText[s.role]}`)));
+  const info=el('div',{class:'chat-heading'},el('div',{class:`chat-avatar${!side&&s.role==='main'?' brand-avatar':''}`},icon(side?'branch':s.role==='main'?'logo':'file',!side&&s.role==='main'?37:20)),el('div',{class:'chat-heading-text'},el('h2',{},side?'侧边聊天':name(s)),el('p',{},side?`${c?.title??'教学'} · 来源：${name(sessions.get(s.sourceSessionId))}`:`${c?.title??'教学'} · ${s.role==='teacher'?`路线 v${s.routeVersion}`:roleText[s.role]}`)));
   const reportAction=s.role==='teacher'?btn('结束并提交报告',act(()=>finish(s))):null;
   const tools=el('div',{class:'tool-row'},!side&&ib('branch','从当前会话新建侧聊',act(async()=>openSide((await command({type:'session.open-side',sourceSessionId:s.id})).session))),reportAction,!side&&ib('graph','查看正式路线',()=>openRoute(s.courseId,'formal')));
   const draft=ui.drafts[s.id]??={text:'',files:[]};const input=el('textarea',{rows:2,maxlength:20000,placeholder:side?'在此讨论，不会写入正式教学状态…':'输入学习目标、问题或练习答案…','aria-label':side?'侧聊消息':'教学消息',value:draft.text});
@@ -290,7 +291,7 @@ function renderPreview(container,tab){
   void (async()=>{try{const result=await query({type:'file.preview',courseId:tab.courseId,path:tab.path});if(abort.signal.aborted)return;const data=bytes(result.base64);if(result.mime.startsWith('image/')){blob=URL.createObjectURL(new Blob([data],{type:result.mime}));content.replaceChildren(el('img',{src:blob,alt:tabTitle(tab)}));}else if(result.mime==='application/pdf')await pdfPreview(data,content,abort.signal);else{const text=new TextDecoder('utf-8',{fatal:true}).decode(data);content.replaceChildren(/\.md$/i.test(tab.path)?markdown(text):el('pre',{},text));}}catch(error){if(!abort.signal.aborted)content.replaceChildren(el('p',{class:'error-text'},`无法预览：${error.message}`));}})();
   return()=>{abort.abort();if(blob)URL.revokeObjectURL(blob);};
 }
-function applyTheme(value,style='vercel'){document.documentElement.dataset.theme=value??'system';document.documentElement.dataset.themeStyle=style;}
+function applyTheme(value,style='vercel'){document.documentElement.dataset.theme=value??'system';document.documentElement.dataset.themeStyle=style;syncBrandTheme();}
 async function showSettings(){
   if(!connected){showConnect();return;}settings=await query({type:'settings.get'});
   const labels={deepseek:'DeepSeek',groq:'Groq',glm:'GLM（智谱）',modelscope:'魔搭 ModelScope'};

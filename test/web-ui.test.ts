@@ -16,6 +16,14 @@ describe('同源教学页面',()=>{
     const service=await startBackendServer(app,{token:'fixture-ui-test',selectFolder});
     try{
       const index=await fetch(`${service.url}/`);expect(index.status).toBe(200);expect(await index.text()).toContain('教学工作台');
+      for(const variant of ['light','dark'])for(const [name,size] of [['favicon-16',16],['favicon-32',32],['icon-64',64],['knowgent-icon',128],['icon-256',256],['knowgent-logo',512]] as const){
+        const asset=await fetch(`${service.url}/assets/brand/${variant}/${name}.png`);
+        expect(asset.status).toBe(200);expect(asset.headers.get('content-type')).toBe('image/png');
+        const bytes=Buffer.from(await asset.arrayBuffer());expect(bytes.readUInt32BE(16)).toBe(size);expect(bytes.readUInt32BE(20)).toBe(size);
+      }
+      expect((await fetch(`${service.url}/favicon.ico`)).status).toBe(200);
+      expect((await fetch(`${service.url}/ui/brand.js`)).status).toBe(200);
+      expect((await fetch(`${service.url}/assets/brand/light/../private.png`)).status).toBe(403);
       expect(index.headers.get('content-security-policy')).toContain("connect-src 'self'");
       expect(index.headers.get('content-security-policy')).toContain("font-src 'self'");
       expect(index.headers.get('cache-control')).toBe('no-store');
