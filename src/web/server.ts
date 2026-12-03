@@ -2,11 +2,13 @@ import { createServer } from 'node:http';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { pageAsset, pagePolicy } from './page-assets.ts';
+import { selectWorkspaceFolder } from './folder-picker.ts';
+import { ApplicationError } from '../application/errors.ts';
 import type { TeachingBackend } from '../application/backend.ts';
 
-export async function startBackendServer(backend:TeachingBackend,options:{port?:number;token?:string}={}) {
+export async function startBackendServer(backend:TeachingBackend,options:{port?:number;token?:string;selectFolder?:(initialPath:string)=>Promise<string|null>}={}) {
   const token=options.token??randomBytes(32).toString('base64url');
-  const streams=new Set<import('node:http').ServerResponse>();let port=0;
+  const streams=new Set<import('node:http').ServerResponse>();let port=0,selectingFolder=false;
   const server=createServer(async(req,res)=>{
     res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Content-Security-Policy',"default-src 'none'; frame-ancestors 'none'");
     const host=`127.0.0.1:${port}`, origin=`http://${host}`;
@@ -32,12 +34,25 @@ export async function startBackendServer(backend:TeachingBackend,options:{port?:
       const sequence=(state as {data?:{sequence:number}}).data?.sequence??0;snapshotSent=true;for(const event of buffer)if(event.sequence>sequence)write(event);
       return;
     }
-    if(req.method!=='POST'||!['/api/command','/api/query'].includes(url.pathname)||!req.headers['content-type']?.startsWith('application/json')){res.writeHead(404);res.end();return;}
+    if(req.method!=='POST'||!['/api/command','/api/query','/api/workspace/select-folder'].includes(url.pathname)||!req.headers['content-type']?.startsWith('application/json')){res.writeHead(404);res.end();return;}
     try{
       const chunks:Buffer[]=[];let size=0;
       for await(const chunk of req){size+=chunk.length;if(size>1024*1024){res.writeHead(413);res.end();return;}chunks.push(chunk);}
       const input:unknown=JSON.parse(Buffer.concat(chunks).toString('utf8'));
-      const result=url.pathname==='/api/command'?await backend.execute(input):await backend.query(input);
+      let result:unknown;
+      if(url.pathname==='/api/workspace/select-folder'){
+        try{
+          if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(k=>k!=='initialPath'))throw new ApplicationError('INVALID_INPUT','文件夹选择参数不正确。');
+          const initialPath=(input as {initialPath?:unknown}).initialPath??'';
+          if(typeof initialPath!=='string'||initialPath.length>4096||initialPath.includes('\0'))throw new ApplicationError('INVALID_INPUT','起始文件夹路径不正确。');
+          if(selectingFolder)throw new ApplicationError('CONFLICT','文件夹选择窗口已经打开，请先完成选择。');
+          selectingFolder=true;
+          try{
+            const path=await (options.selectFolder??selectWorkspaceFolder)(initialPath);
+            result=path===null?{ok:true,data:{path:null}}:await backend.query({type:'workspace.browse',path});
+          }finally{selectingFolder=false;}
+        }catch(error){result={ok:false,error:{code:error instanceof ApplicationError?error.code:'RUNTIME_ERROR',message:error instanceof ApplicationError?error.message:'无法选择文件夹，请手动输入路径。'}};}
+      }else result=url.pathname==='/api/command'?await backend.execute(input):await backend.query(input);
       res.writeHead(200,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(result));
     }catch{if(!res.headersSent)res.writeHead(400,{'Content-Type':'application/json'});res.end('{"error":"INVALID_REQUEST"}');}
   });

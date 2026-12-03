@@ -67,7 +67,7 @@ export async function runCli(app: ApplicationApi, input: Readable, output: Writa
       line(JSON.stringify(result.data, null, 2));
     } else if (result.data.kind !== 'message') line(JSON.stringify(result.data, null, 2));
   };
-  if (!json) { line('Teacher Agent · 课程规划与教学入口（默认离线 Python 验收；显式配置模型后使用真实课程）'); line(HELP); }
+  if (!json) { line('Knowgent · 课程规划与教学入口（默认离线 Python 验收；显式配置模型后使用真实课程）'); line(HELP); }
   const reader = createInterface({ input, crlfDelay: Infinity, terminal: false });
   try {
     for await (const raw of reader) {

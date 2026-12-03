@@ -12,7 +12,8 @@ describe('同源教学页面',()=>{
     const data=join(root,'app-data'),materials=join(root,'materials');
     await mkdir(materials);await mkdir(join(materials,'chapter'));await mkdir(join(materials,'.hidden'));await writeFile(join(materials,'notes.md'),'# 只读资料');
     const app=new TeachingBackend(data);
-    const service=await startBackendServer(app,{token:'fixture-ui-test'});
+    const selectFolder=vi.fn<(initialPath:string)=>Promise<string|null>>().mockResolvedValue(materials);
+    const service=await startBackendServer(app,{token:'fixture-ui-test',selectFolder});
     try{
       const index=await fetch(`${service.url}/`);expect(index.status).toBe(200);expect(await index.text()).toContain('教学工作台');
       expect(index.headers.get('content-security-policy')).toContain("connect-src 'self'");
@@ -29,6 +30,27 @@ describe('同源教学页面',()=>{
       }
       expect((await fetch(`${service.url}/fonts/manifest.json`,{headers:{Authorization:'Bearer fixture-ui-test'}})).status).toBe(404);
       const request=(path:string,input:object,authorized=true,origin=service.url)=>fetch(`${service.url}${path}`,{method:'POST',headers:{'Content-Type':'application/json',Origin:origin,...(authorized?{Authorization:'Bearer fixture-ui-test'}:{})},body:JSON.stringify(input)});
+      const picker='/api/workspace/select-folder';
+      expect((await request(picker,{},false)).status).toBe(403);
+      expect((await request(picker,{},true,'http://other.invalid')).status).toBe(403);
+      expect(selectFolder).not.toHaveBeenCalled();
+      expect(await (await request(picker,{initialPath:17})).json()).toMatchObject({ok:false,error:{code:'INVALID_INPUT'}});
+      expect(selectFolder).not.toHaveBeenCalled();
+      expect(await (await request(picker,{initialPath:materials})).json()).toMatchObject({ok:true,data:{path:materials}});
+      expect(selectFolder).toHaveBeenLastCalledWith(materials);
+      selectFolder.mockResolvedValueOnce(null);
+      expect(await (await request(picker,{})).json()).toMatchObject({ok:true,data:{path:null}});
+      selectFolder.mockResolvedValueOnce(data);
+      expect(await (await request(picker,{})).json()).toMatchObject({ok:false}); // Private application data stays inaccessible.
+      selectFolder.mockRejectedValueOnce(new Error('fixture dialog failure'));
+      expect(await (await request(picker,{})).json()).toMatchObject({ok:false,error:{code:'RUNTIME_ERROR'}});
+      let complete!:(path:null)=>void;
+      selectFolder.mockImplementationOnce(()=>new Promise(resolve=>{complete=resolve;}));
+      const waiting=request(picker,{});
+      await vi.waitFor(()=>expect(complete).toBeTypeOf('function'));
+      expect(await (await request(picker,{})).json()).toMatchObject({ok:false,error:{code:'CONFLICT'}});
+      complete(null);expect(await (await waiting).json()).toMatchObject({ok:true,data:{path:null}});
+      expect(await (await request(picker,{})).json()).toMatchObject({ok:true,data:{path:materials}});
       expect((await request('/api/query',{type:'workspace.browse',path:materials},false)).status).toBe(403);
       expect((await request('/api/query',{type:'workspace.browse',path:materials},true,'http://other.invalid')).status).toBe(403);
       expect(await (await request('/api/query',{type:'workspace.browse',path:data})).json()).toMatchObject({ok:false});

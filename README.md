@@ -1,4 +1,4 @@
-# Teacher Agent
+# Knowgent
 
 本地网页工作台：运行 `npm run start:backend`，打开终端显示的地址并输入本进程令牌。界面与 CLI 共用数据目录时不要同时启动两个进程。[前端实现与验收说明](docs/11-顺序7前端工作台.md)记录了当前覆盖范围。
 

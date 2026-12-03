@@ -11,6 +11,7 @@ async function json(path,input){
   const r=await response(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(input)});
   const result=await r.json();if(!result.ok)throw new ApiError(result.error?.message??'操作未成功。',result.error?.code);return result.data;
 }
+export const selectWorkspaceFolder=initialPath=>json('/api/workspace/select-folder',{initialPath});
 export const query=input=>json('/api/query',input);
 export const command=input=>json('/api/command',{requestId:crypto.randomUUID(),...input});
 export async function consumeEvents(after,signal,accept){

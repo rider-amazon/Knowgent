@@ -1,4 +1,4 @@
-import { query,command,setToken,consumeEvents } from './api.js';
+import { query,command,setToken,consumeEvents,selectWorkspaceFolder } from './api.js';
 import { el,icon,ib,btn,badge,field,modal,confirmAction,notice,act } from './dom.js';
 import { markdown,bytes,pdfPreview } from './content.js';
 import { routeView,openProposalDecision } from './canvas.js';
@@ -18,7 +18,7 @@ const tabsEl=el('div',{class:'tabs main-tabs',role:'tablist','aria-label':'主�
 const leftToggle=ib('left','收起教学工作台',toggleLeft,{class:'icon-button layout-button','aria-controls':'teaching-sidebar'});
 const sideToggle=ib('panel','展开侧聊区',toggleSide,{class:'icon-button layout-button','aria-controls':'side-panel'});
 const sideExpand=ib('focus','放大侧聊至中＋右区',toggleSideSize,{class:'icon-button layout-button','aria-controls':'side-panel',hidden:true});
-const shellHead=el('header',{class:'topbar'},el('div',{class:'top-crumb'},leftToggle,el('span',{class:'brand-name'},'Teacher Agent')),el('div',{class:'top-status'},el('div',{class:'tool-row panel-controls'},sideExpand,sideToggle)));
+const shellHead=el('header',{class:'topbar'},el('div',{class:'top-crumb'},leftToggle,el('span',{class:'brand-name'},'Knowgent')),el('div',{class:'top-status'},el('div',{class:'tool-row panel-controls'},sideExpand,sideToggle)));
 const leftGrip=grip('left'),rightGrip=grip('right');
 app.append(shellHead,rail,left,leftGrip,main,rightGrip,right);main.append(tabsEl,body);
 const save=()=>{if(instance){store(key,{instance,ui});store('teacher-side-layout',{sideMode:ui.sideMode,width:ui.width,sideWidth:ui.sideWidth,leftOpen:ui.leftOpen,sideOpen:ui.sideOpen});}};
@@ -72,7 +72,7 @@ function taskStatus(id){const list=taskFor(id);return list.find(t=>t.status==='r
 function setNav(nav){ui.nav=nav;if(narrow.matches){ui.narrowLeft=true;ui.narrowSide=false;}else ui.leftOpen=true;renderRail();renderLeft();renderShell();save();}
 function renderRail(){
   const nav=(glyph,label,active,fn)=>ib(glyph,label,fn,{class:`rail-button${active?' active':''}`,'aria-pressed':active?'true':'false'});
-  rail.replaceChildren(el('div',{class:'rail-brand',title:'Teacher Agent'},icon('logo',22)),ib('plus','新建教学',act(createTeaching),{class:'rail-button create'}),el('div',{class:'rail-divider'}),nav('chat','教学会话',ui.nav==='chat',()=>setNav('chat')),nav('files','工作区文件',ui.nav==='files',()=>setNav('files')),nav('graph','教学节点图',activeTab()?.type==='route',()=>ui.course?openRoute(ui.course,'formal'):notice('先从左侧选择一项教学。')),el('div',{class:'rail-spacer'}),nav('gear','设置',false,act(showSettings)));
+  rail.replaceChildren(el('div',{class:'rail-brand',title:'Knowgent'},icon('logo',22)),ib('plus','新建教学',act(createTeaching),{class:'rail-button create'}),el('div',{class:'rail-divider'}),nav('chat','教学会话',ui.nav==='chat',()=>setNav('chat')),nav('files','工作区文件',ui.nav==='files',()=>setNav('files')),nav('graph','教学节点图',activeTab()?.type==='route',()=>ui.course?openRoute(ui.course,'formal'):notice('先从左侧选择一项教学。')),el('div',{class:'rail-spacer'}),nav('gear','设置',false,act(showSettings)));
 }
 function selectCourse(id){ui.course=id;renderLeft();renderTabs();save();}
 function renderLeft(){
@@ -112,7 +112,7 @@ function renderLeft(){
     scroll.append(group);
   }
   if(!sorted.length)scroll.append(el('p',{class:'muted small empty-list'},connected?'还没有教学。从左侧加号开始。':'连接后显示本地教学。'));
-  left.replaceChildren(el('div',{class:'section-head'},el('div',{},el('p',{class:'eyebrow'},'工作台'),el('h2',{},'教学')),ib('plus','新建教学',act(createTeaching))),scroll);
+  left.replaceChildren(scroll);
   scroll.scrollTop=scrollTop;
 }
 function sideRow(s){return el('div',{class:'session-row nested'},sessionRow(s),ib('trash',`删除 ${name(s)}`,act(()=>deleteSide(s)),{class:'icon-button row-action'}));}
@@ -131,9 +131,14 @@ async function createTeaching(){
   if(!connected){showConnect();return;}
   const path=el('input',{placeholder:'例如 D:\\学习资料','aria-label':'工作区绝对路径'}),title=el('input',{placeholder:'例如 Python 循环入门','aria-label':'教学名称'}),folders=el('div',{class:'folder-list'});let chosen='';
   async function browse(target){const data=await query({type:'workspace.browse',...(target?{path:target}:{})});if(!dlg.open)return;chosen=data.path;path.value=chosen;folders.replaceChildren(...[data.parent?btn('返回上级',act(()=>browse(data.parent))):null,...data.directories.map(d=>el('button',{type:'button',class:'folder-item',onclick:act(()=>browse(d.path))},icon('files',16),d.name))].filter(Boolean));}
+  const choose=btn('选择文件夹',act(async()=>{
+    choose.disabled=true;choose.textContent='等待选择…';
+    try{const selected=await selectWorkspaceFolder(path.value.trim());if(!dlg.open||!selected.path)return;await browse(selected.path);}
+    finally{choose.disabled=false;choose.textContent='选择文件夹';}
+  }));
   const submit=btn('创建并进入主教学',act(async()=>{if(!title.value.trim()||!path.value.trim())throw new Error('请填写教学名称并选择文件夹。');submit.disabled=true;try{const {session}=await command({type:'teaching.create',title:title.value.trim(),workspace:path.value.trim()});dlg.close();await refreshCatalog();openSession(session);}finally{submit.disabled=false;}}),'primary');
-  const dlg=modal('新建教学',el('div',{class:'form-stack'},el('p',{class:'muted'},'绑定一个本地资料目录。创建后在主教学对话中说明你的目标。'),field('工作区',el('div',{class:'inline-field'},path,btn('打开目录',act(()=>browse(path.value.trim()))))),folders,field('教学名称',title)),[btn('取消',()=>dlg.close()),submit]);
-  const workspace=courses.get(ui.course)?.workspace;if(workspace)await browse(workspace).catch(error=>notice(error.message,true));else folders.append(el('p',{class:'muted small'},'输入路径后点击「打开目录」来选择文件夹。'));
+  const dlg=modal('新建教学',el('div',{class:'form-stack'},el('p',{class:'muted'},'绑定一个本地资料目录。创建后在主教学对话中说明你的目标。'),field('工作区',el('div',{class:'inline-field workspace-field'},path,choose,btn('浏览路径',act(()=>browse(path.value.trim()))))),folders,field('教学名称',title)),[btn('取消',()=>dlg.close()),submit]);
+  const workspace=courses.get(ui.course)?.workspace;if(workspace)await browse(workspace).catch(error=>notice(error.message,true));else folders.append(el('p',{class:'muted small'},'点击「选择文件夹」打开系统窗口，也可输入路径后点击「浏览路径」。'));
 }
 function repairTabs(){if(!ui.tabs.some(t=>t.type==='session'))ui.tabs.unshift({id:'slot-0',type:'session',sessionId:null});if(!ui.tabs.some(t=>t.id===ui.slot&&t.type==='session'))ui.slot=ui.tabs.find(t=>t.type==='session').id;if(!ui.tabs.some(t=>t.id===ui.active))ui.active=ui.slot;}
 function selectTab(id){const tab=ui.tabs.find(t=>t.id===id);if(!tab)return;ui.active=id;if(tab.type==='session'){ui.slot=id;const s=sessions.get(tab.sessionId);if(s){ui.course=s.courseId;void loadConversation(s.id).catch(e=>notice(e.message,true));}}else ui.course=tab.courseId;renderAll(true);save();}
@@ -145,7 +150,7 @@ function closeTab(id){ui.tabs=ui.tabs.filter(t=>t.id!==id);repairTabs();selectTa
 const tabTitle=t=>t.type==='session'?(t.sessionId?name(sessions.get(t.sessionId)):'新会话'):t.type==='file'?t.path.split(/[\\/]/).at(-1):t.target==='formal'?'正式路线':t.target==='proposal'?'修订提案':'路线草案';
 function tabItem(label,glyph,active,select,close){return el('div',{class:`tab${active?' selected':''}`},el('button',{type:'button',class:'tab-label',role:'tab','aria-selected':active?'true':'false',onclick:select,title:label},icon(glyph,15),el('span',{},label)),ib('close',`关闭标签：${label}`,close,{class:'icon-button tab-close'}));}
 function renderTabs(){tabsEl.replaceChildren(...ui.tabs.map(t=>tabItem(tabTitle(t),t.type==='session'?'chat':t.type==='route'?'graph':'file',t.id===ui.active,()=>selectTab(t.id),()=>closeTab(t.id))),ib('plus','新增会话标签槽',()=>{const id=`slot-${crypto.randomUUID()}`;ui.tabs.push({id,type:'session',sessionId:null});selectTab(id);},{class:'icon-button tab-add'}));}
-function emptyState(title,description,actions=[]){return el('div',{class:'empty-state'},el('div',{class:'empty-mark'},icon('logo',30)),el('p',{class:'eyebrow'},'Teacher Agent'),el('h1',{},title),el('p',{},description),el('div',{class:'empty-actions'},actions));}
+function emptyState(title,description,actions=[]){return el('div',{class:'empty-state'},el('div',{class:'empty-mark'},icon('logo',30)),el('p',{class:'eyebrow'},'Knowgent'),el('h1',{},title),el('p',{},description),el('div',{class:'empty-actions'},actions));}
 function renderAll(force=false){renderRail();renderLeft();renderTabs();renderMain(force);renderSide();renderShell();}
 function renderMain(force=false){
   const tab=activeTab(), identity=`${tab?.id}:${tab?.sessionId??''}`;
