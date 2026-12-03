@@ -7,7 +7,8 @@
     "start:backend": "node src/web/main.ts",
     "start": "node src/main.ts",
     "check": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:glm": "node experiments/live-glm/smoke.mjs"
   },
   "dependencies": {
     "@earendil-works/pi-ai": "1.2.0",

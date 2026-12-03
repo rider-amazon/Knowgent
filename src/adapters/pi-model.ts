@@ -3,8 +3,26 @@ import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import type { ModelSelection } from '../application/planning-ports.ts';
 import { ApplicationError } from '../application/errors.ts';
 
-export async function configuredModel(root: string, selection: ModelSelection, apiKey?: string) {
+export async function createModelRuntime(root: string) {
   const runtime = await ModelRuntime.create({ authPath: join(root, 'auth.json'), modelsPath: join(root, 'models.json'), allowModelNetwork: false, refreshOnCreate: false });
+  // The bundled catalog has GLM through resellers/Coding Plan, not this standard mainland API.
+  runtime.registerProvider('glm', {
+    name: 'GLM（智谱开放平台）', api: 'openai-completions',
+    baseUrl: 'https://open.bigmodel.cn/api/paas/v4', apiKey: '${ZHIPU_API_KEY}', authHeader: true,
+    models: [{
+      id: 'glm-4.7-flash', name: 'GLM-4.7-Flash', reasoning: true, input: ['text'],
+      contextWindow: 204800, maxTokens: 131072,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      compat: { supportsStore: false, supportsDeveloperRole: false, supportsReasoningEffort: false,
+        maxTokensField: 'max_tokens', thinkingFormat: 'zai', zaiToolStream: true,
+        supportsStrictMode: false, supportsLongCacheRetention: false },
+    }],
+  });
+  return runtime;
+}
+
+export async function configuredModel(root: string, selection: ModelSelection, apiKey?: string) {
+  const runtime = await createModelRuntime(root);
   const catalogModel = runtime.getModel(selection.provider, selection.model);
   if (!catalogModel) throw new ApplicationError('MODEL_NOT_CONFIGURED', '所选 provider/model 不在当前 Pi 模型目录中，请检查配置。');
   let model = catalogModel;

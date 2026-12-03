@@ -5,7 +5,7 @@ const id=Type.String({minLength:1,maxLength:4000,pattern:'\\S'}), text=Type.Stri
 const req={requestId:Type.Optional(id)};
 const target=Type.Union([Type.Literal('draft'),Type.Literal('proposal')]);
 const choices=Type.Record(Type.String(),Type.Union([Type.Literal('keep'),Type.Literal('revalidate')]));
-const settingsProvider=Type.Union([Type.Literal('deepseek'),Type.Literal('groq')]);
+const settingsProvider=Type.Union([Type.Literal('deepseek'),Type.Literal('groq'),Type.Literal('glm')]);
 const modelSelection=Type.Object({provider:settingsProvider,model:id},opt);
 const apiKey=Type.String({minLength:1,maxLength:4096,pattern:'\\S'});
 export const BackendCommandSchema=Type.Union([CommandSchema,

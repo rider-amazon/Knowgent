@@ -267,9 +267,9 @@ function renderPreview(container,tab){
 function applyTheme(value,style='vercel'){document.documentElement.dataset.theme=value??'system';document.documentElement.dataset.themeStyle=style;}
 async function showSettings(){
   if(!connected){showConnect();return;}settings=await query({type:'settings.get'});
-  const labels={deepseek:'DeepSeek',groq:'Groq'};
+  const labels={deepseek:'DeepSeek',groq:'Groq',glm:'GLM（智谱）'};
   const provider=el('select',{'aria-label':'模型供应商'},Object.entries(labels).map(([value,label])=>el('option',{value},label)));
-  provider.value=settings.model?.provider==='groq'?'groq':'deepseek';
+  provider.value=Object.hasOwn(labels,settings.model?.provider)?settings.model.provider:'deepseek';
   const themeStyle=el('select',{'aria-label':'主题风格'},[['vercel','Vercel'],['caffeine','Caffeine']].map(([value,label])=>el('option',{value,selected:value===(settings.themeStyle??'vercel')},label)));
   const theme=el('select',{'aria-label':'明暗模式'},[['system','跟随系统'],['light','浅色'],['dark','深色']].map(([value,label])=>el('option',{value,selected:value===settings.theme},label)));
   const concurrency=el('input',{type:'number',min:1,max:16,value:settings.concurrency,'aria-label':'最大并发请求'});
@@ -298,6 +298,7 @@ async function showSettings(){
       const list=await query({type:'settings.models',provider:selectedProvider});if(version!==catalogVersion)return;
       model.replaceChildren(el('option',{value:''},list.length?'请选择模型':'本地目录没有可用模型'),...list.map(m=>el('option',{value:m.id},m.name===m.id?m.id:`${m.name} · ${m.id}`)));
       if(settings.model?.provider===selectedProvider&&list.some(m=>m.id===settings.model.model))model.value=settings.model.model;
+      else if(selectedProvider==='glm'&&list.some(m=>m.id==='glm-4.7-flash'))model.value='glm-4.7-flash';
       else if(settings.model?.provider===selectedProvider&&settings.model.model)status.textContent='已保存的模型不在本地目录，请重新选择。';
     }catch{if(version===catalogVersion){model.replaceChildren(el('option',{value:''},'模型目录读取失败'));status.textContent='无法读取模型目录，请重新打开设置。';}}
     finally{if(version===catalogVersion){loading=false;model.disabled=false;refreshControls();}}
