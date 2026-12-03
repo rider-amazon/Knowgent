@@ -24,11 +24,16 @@ const paths={
   clip:'m8 13 7-7a3 3 0 0 1 4 4l-9 9a5 5 0 0 1-7-7l9-9m-7 11 8-8',
   play:'m7 4 13 8-13 8z', retry:'M19 9A8 8 0 1 0 20 15m-1-11v5h-5',
   copy:'M8 8h12v12H8z M16 4H4v12', file:'M5 3h10l4 4v14H5z M14 3v5h5',
-  minus:'M5 12h14', focus:'M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5', link:'M10 7l2-2a4 4 0 1 1 6 6l-3 3m-1 3-2 2a4 4 0 1 1-6-6l3-3m-1 6 8-8',
+  minus:'M5 12h14', focus:'M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5', restore:'M4 9h5V4m6 0v5h5M4 15h5v5m6 0v-5h5', link:'M10 7l2-2a4 4 0 1 1 6 6l-3 3m-1 3-2 2a4 4 0 1 1-6-6l3-3m-1 6 8-8',
 };
 export function icon(name,size=18){
   const ns='http://www.w3.org/2000/svg', svg=document.createElementNS(ns,'svg');
   for(const [k,v] of Object.entries({viewBox:'0 0 24 24',width:size,height:size,fill:'none',stroke:'currentColor','stroke-width':1.65,'stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'}))svg.setAttribute(k,v);
+  if(name==='left'||name==='panel'){
+    const fill=document.createElementNS(ns,'rect');
+    for(const [k,v] of Object.entries({class:'panel-fill',x:name==='left'?3:15,y:4,width:6,height:16,fill:'currentColor',stroke:'none',opacity:0}))fill.setAttribute(k,v);
+    svg.append(fill);
+  }
   const path=document.createElementNS(ns,'path');path.setAttribute('d',paths[name]??paths.file);svg.append(path);return svg;
 }
 export function ib(name,label,onclick,props={}){return el('button',{type:'button',class:'icon-button',title:label,'aria-label':label,onclick,...props},icon(name));}

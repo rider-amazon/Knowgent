@@ -13,9 +13,12 @@ const panes=new Map();let graphCleanup,previewCleanup,renderedTab='',navVersion=
 let settingsTaskView;
 const narrow=matchMedia('(max-width: 1000px)');
 const app=document.querySelector('#app');
-const rail=el('nav',{class:'rail','aria-label':'主要导航'}),left=el('aside',{class:'sidebar','aria-label':'教学和资料'}),main=el('main',{id:'main',class:'main',tabindex:'-1'}),right=el('aside',{class:'side','aria-label':'侧聊区'});
+const rail=el('nav',{class:'rail','aria-label':'主要导航'}),left=el('aside',{id:'teaching-sidebar',class:'sidebar','aria-label':'教学和资料'}),main=el('main',{id:'main',class:'main',tabindex:'-1'}),right=el('aside',{id:'side-panel',class:'side','aria-label':'侧聊区'});
 const tabsEl=el('div',{class:'tabs main-tabs',role:'tablist','aria-label':'主区标签'}),body=el('div',{class:'main-body'}),connection=el('span',{class:'connection',role:'status'},'未连接');
-const shellHead=el('header',{class:'topbar'},el('div',{class:'top-crumb'},ib('left','展开或收起左侧栏',()=>{if(narrow.matches){ui.narrowLeft=!ui.narrowLeft;if(ui.narrowLeft)ui.narrowSide=false;}else ui.leftOpen=!ui.leftOpen;renderShell();save();}),el('span',{class:'brand-name'},'Teacher Agent'),el('span',{class:'top-divider'}),el('span',{class:'top-label'},'本地教学工作台')),el('div',{class:'top-status'},connection,ib('panel','展开或收起侧聊区',toggleSide)));
+const leftToggle=ib('left','收起教学工作台',toggleLeft,{class:'icon-button layout-button','aria-controls':'teaching-sidebar'});
+const sideToggle=ib('panel','展开侧聊区',toggleSide,{class:'icon-button layout-button','aria-controls':'side-panel'});
+const sideExpand=ib('focus','放大侧聊至中＋右区',toggleSideSize,{class:'icon-button layout-button','aria-controls':'side-panel',hidden:true});
+const shellHead=el('header',{class:'topbar'},el('div',{class:'top-crumb'},leftToggle,el('span',{class:'brand-name'},'Teacher Agent'),el('span',{class:'top-divider'}),el('span',{class:'top-label'},'本地教学工作台')),el('div',{class:'top-status'},connection,el('div',{class:'tool-row panel-controls'},sideExpand,sideToggle)));
 const leftGrip=grip('left'),rightGrip=grip('right');
 app.append(shellHead,rail,left,leftGrip,main,rightGrip,right);main.append(tabsEl,body);
 const save=()=>{if(instance){store(key,{instance,ui});store('teacher-side-layout',{sideMode:ui.sideMode,width:ui.width,sideWidth:ui.sideWidth,leftOpen:ui.leftOpen,sideOpen:ui.sideOpen});}};
@@ -31,14 +34,29 @@ const reportText={pending:'报告已保存 · 待审查',merged:'审查通过 ·
 const moving=t=>['queued','running','paused'].includes(t.status);
 
 function grip(which){
-  const handle=el('div',{class:'grip',role:'separator','aria-orientation':'vertical','aria-label':which==='left'?'调整左栏宽度':'调整侧聊宽度',tabindex:0});
+  const handle=el('div',{class:`grip ${which}-grip`,role:'separator','aria-orientation':'vertical','aria-label':which==='left'?'调整左栏宽度':'调整侧聊宽度',tabindex:0});
   const resize=delta=>{const prop=which==='left'?'width':'sideWidth';ui[prop]=Math.min(which==='left'?430:520,Math.max(which==='left'?185:250,ui[prop]+delta*(which==='left'?1:-1)));applyWidths();};
   handle.onpointerdown=e=>{let x=e.clientX;handle.setPointerCapture(e.pointerId);handle.onpointermove=ev=>{resize(ev.clientX-x);x=ev.clientX;};handle.onlostpointercapture=()=>{handle.onpointermove=null;save();};};
   handle.onkeydown=e=>{if(!['ArrowLeft','ArrowRight'].includes(e.key))return;e.preventDefault();resize(e.key==='ArrowLeft'?-16:16);save();};return handle;
 }
 function applyWidths(){app.style.setProperty('--left-width',`${ui.width}px`);app.style.setProperty('--right-width',`${ui.sideWidth}px`);}
-function renderShell(){applyWidths();const showLeft=narrow.matches?ui.narrowLeft:ui.leftOpen,showSide=narrow.matches?ui.narrowSide:ui.sideOpen;app.classList.toggle('hide-left',!showLeft);app.classList.toggle('hide-side',!showSide);app.classList.toggle('side-expanded',showSide&&ui.sideMode==='expanded');app.classList.toggle('side-full',showSide&&ui.sideMode==='full');leftGrip.hidden=!showLeft;rightGrip.hidden=!showSide||ui.sideMode!=='normal';}
-function toggleSide(){if(narrow.matches){ui.narrowSide=!ui.narrowSide;if(ui.narrowSide)ui.narrowLeft=false;}else ui.sideOpen=!ui.sideOpen;renderSide();renderShell();save();}
+function renderShell(){
+  // Map the former full-width preset to the two independent panel controls.
+  if(ui.sideMode==='full'){ui.sideMode='expanded';ui.leftOpen=false;ui.narrowLeft=false;}
+  const showLeft=narrow.matches?ui.narrowLeft:ui.leftOpen,showSide=narrow.matches?ui.narrowSide:ui.sideOpen;
+  if(!showSide)ui.sideMode='normal';
+  const expanded=showSide&&ui.sideMode==='expanded';applyWidths();
+  app.classList.toggle('hide-left',!showLeft);app.classList.toggle('hide-side',!showSide);app.classList.toggle('side-expanded',expanded);
+  leftGrip.hidden=!showLeft;rightGrip.hidden=!showSide||expanded;
+  for(const [button,active,label] of [[leftToggle,showLeft,showLeft?'收起教学工作台':'展开教学工作台'],[sideToggle,showSide,showSide?'收起侧聊区':'展开侧聊区'],[sideExpand,expanded,expanded?'还原侧聊至右区':'放大侧聊至中＋右区']]){
+    button.classList.toggle('active',active);button.setAttribute('aria-pressed',String(active));button.title=label;button.setAttribute('aria-label',label);
+  }
+  leftToggle.setAttribute('aria-expanded',String(showLeft));sideToggle.setAttribute('aria-expanded',String(showSide));
+  sideExpand.hidden=!showSide;sideExpand.replaceChildren(icon(expanded?'restore':'focus'));
+}
+function toggleLeft(){if(narrow.matches){ui.narrowLeft=!ui.narrowLeft;if(ui.narrowLeft)ui.narrowSide=false;}else ui.leftOpen=!ui.leftOpen;renderShell();save();}
+function toggleSide(){ui.sideMode='normal';if(narrow.matches){ui.narrowSide=!ui.narrowSide;if(ui.narrowSide)ui.narrowLeft=false;}else ui.sideOpen=!ui.sideOpen;renderSide();renderShell();save();}
+function toggleSideSize(){ui.sideMode=ui.sideMode==='expanded'?'normal':'expanded';renderShell();save();}
 narrow.addEventListener('change',renderShell);
 function name(s){if(!s)return '会话';const base=s.displayName??(s.role==='main'?'主教学':s.role==='side'?'侧聊':s.nodeTitle??s.nodeId??'节点教学');return s.role==='main'&&s.displayNumber===1?base:`${base}${s.displayNumber?`(${s.displayNumber})`:''}`;}
 function interactionTime(s){
@@ -121,7 +139,7 @@ function repairTabs(){if(!ui.tabs.some(t=>t.type==='session'))ui.tabs.unshift({i
 function selectTab(id){const tab=ui.tabs.find(t=>t.id===id);if(!tab)return;ui.active=id;if(tab.type==='session'){ui.slot=id;const s=sessions.get(tab.sessionId);if(s){ui.course=s.courseId;void loadConversation(s.id).catch(e=>notice(e.message,true));}}else ui.course=tab.courseId;renderAll(true);save();}
 function openSession(s){sessions.set(s.id,s);repairTabs();let tab=ui.tabs.find(t=>t.sessionId===s.id);if(!tab){tab=ui.tabs.find(t=>t.id===ui.slot);tab.sessionId=s.id;}selectTab(tab.id);}
 function openRoute(courseId,target){const id=`route:${courseId}:${target}`;if(!ui.tabs.some(t=>t.id===id))ui.tabs.push({id,type:'route',courseId,target});selectTab(id);}
-function openSide(s){sessions.set(s.id,s);if(!ui.side.includes(s.id))ui.side.push(s.id);ui.sideActive=s.id;ui.sideOpen=true;ui.narrowSide=true;if(narrow.matches)ui.narrowLeft=false;if(s.nodeId)ui.sources[`node:${s.courseId}:${s.nodeId}`]=true;renderSide();renderLeft();renderShell();save();void loadConversation(s.id).catch(e=>notice(e.message,true));}
+function openSide(s){if(!(narrow.matches?ui.narrowSide:ui.sideOpen))ui.sideMode='normal';sessions.set(s.id,s);if(!ui.side.includes(s.id))ui.side.push(s.id);ui.sideActive=s.id;ui.sideOpen=true;ui.narrowSide=true;if(narrow.matches)ui.narrowLeft=false;if(s.nodeId)ui.sources[`node:${s.courseId}:${s.nodeId}`]=true;renderSide();renderLeft();renderShell();save();void loadConversation(s.id).catch(e=>notice(e.message,true));}
 function closeSide(id){ui.side=ui.side.filter(x=>x!==id);if(ui.sideActive===id)ui.sideActive=ui.side.at(-1)??null;renderSide();save();}
 function closeTab(id){ui.tabs=ui.tabs.filter(t=>t.id!==id);repairTabs();selectTab(ui.active);}
 const tabTitle=t=>t.type==='session'?(t.sessionId?name(sessions.get(t.sessionId)):'新会话'):t.type==='file'?t.path.split(/[\\/]/).at(-1):t.target==='formal'?'正式路线':t.target==='proposal'?'修订提案':'路线草案';
@@ -140,16 +158,14 @@ function renderMain(force=false){
 }
 function renderSide(){
   const current=sideSession();
-  const scope=el('select',{'aria-label':'侧聊显示范围'},[['normal','右区'],['expanded','中＋右区'],['full','左＋中＋右区']].map(([value,label])=>el('option',{value},label)));
-  scope.value=ui.sideMode;scope.onchange=()=>{ui.sideMode=scope.value;renderShell();save();};
-  right.replaceChildren(el('div',{class:'side-head'},el('h2',{},'侧聊'),el('div',{class:'tool-row'},scope,ib('panel','收起侧聊区',toggleSide))),el('div',{class:'tabs side-tabs',role:'tablist','aria-label':'侧聊标签'},ui.side.map(id=>{const s=sessions.get(id);return s?tabItem(name(s),'branch',id===ui.sideActive,()=>openSide(s),()=>closeSide(id)):null;})),current?conversation(current,true):el('div',{class:'side-empty'},icon('branch',26),el('p',{},'从主教学或节点教学创建侧聊，也可以从左侧重新打开已保留的侧聊。')));
+  right.replaceChildren(el('div',{class:'side-head'},el('h2',{},'侧聊')),el('div',{class:'tabs side-tabs',role:'tablist','aria-label':'侧聊标签'},ui.side.map(id=>{const s=sessions.get(id);return s?tabItem(name(s),'branch',id===ui.sideActive,()=>openSide(s),()=>closeSide(id)):null;})),current?conversation(current,true):el('div',{class:'side-empty'},icon('branch',26),el('p',{},'从主教学或节点教学创建侧聊，也可以从左侧重新打开已保留的侧聊。')));
 }
 function conversation(s,side=false){
   const current=panes.get(s.id);if(current?.root.isConnected)return current.root;
   const c=courses.get(s.courseId),messages=el('div',{class:'messages',role:'log','aria-label':'消息记录'}),transcript=el('div',{class:'transcript'},messages),compose=el('div',{class:'compose'}),queue=el('div',{class:'queue'}),attachmentRow=el('div',{class:'attachments'});
   const info=el('div',{class:'chat-heading'},el('div',{class:'chat-avatar'},icon(side?'branch':s.role==='main'?'logo':'file',20)),el('div',{class:'chat-heading-text'},el('h2',{},side?'独立侧聊':name(s)),el('p',{},side?`${c?.title??'教学'} · 来源：${name(sessions.get(s.sourceSessionId))}`:`${c?.title??'教学'} · ${s.role==='teacher'?`路线 v${s.routeVersion}`:roleText[s.role]}`)));
   const reportAction=s.role==='teacher'?btn('结束并提交报告',act(()=>finish(s))):null;
-  const tools=el('div',{class:'tool-row'},!side&&ib('branch','从当前会话新建侧聊',act(async()=>openSide((await command({type:'session.open-side',sourceSessionId:s.id})).session))),!side&&ib('panel','展开或收起侧聊区',toggleSide),reportAction,!side&&ib('graph','查看正式路线',()=>openRoute(s.courseId,'formal')),side&&ib('trash','永久删除侧聊',act(()=>deleteSide(s))));
+  const tools=el('div',{class:'tool-row'},!side&&ib('branch','从当前会话新建侧聊',act(async()=>openSide((await command({type:'session.open-side',sourceSessionId:s.id})).session))),reportAction,!side&&ib('graph','查看正式路线',()=>openRoute(s.courseId,'formal')),side&&ib('trash','永久删除侧聊',act(()=>deleteSide(s))));
   const draft=ui.drafts[s.id]??={text:'',files:[]};const input=el('textarea',{rows:2,maxlength:20000,placeholder:side?'在此讨论，不会写入正式教学状态…':'输入学习目标、问题或练习答案…','aria-label':side?'侧聊消息':'教学消息',value:draft.text});
   input.oninput=()=>{draft.text=input.value;save();};
   const send=act(async()=>{
