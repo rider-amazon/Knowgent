@@ -6,9 +6,25 @@ import type { ModelSelection } from './planning-ports.ts';
 import { configuredModel, createModelRuntime } from '../adapters/pi-model.ts';
 import { ApplicationError } from './errors.ts';
 export interface Settings {themeStyle:'vercel'|'caffeine';theme:'system'|'light'|'dark';concurrency:number;model?:ModelSelection;revision:number}
-export type SettingsProvider='deepseek'|'groq'|'glm';
+export type SettingsProvider='deepseek'|'groq'|'glm'|'modelscope';
 function supportedProvider(provider:string):asserts provider is SettingsProvider {
-  if(provider!=='deepseek'&&provider!=='groq'&&provider!=='glm')throw new ApplicationError('NOT_SUPPORTED','网页设置只支持 DeepSeek、Groq 和 GLM（智谱）。');
+  if(!['deepseek','groq','glm','modelscope'].includes(provider))throw new ApplicationError('NOT_SUPPORTED','网页设置只支持 DeepSeek、Groq、GLM（智谱）和魔搭。');
+}
+function modelscopeConnectionFailure(message=''){
+  const http=message.match(/\b[45]\d{2}\b/)?.[0];
+  const reasons:Record<string,string>={
+    '400':'魔搭请求参数或模型能力不兼容，请检查所选模型。',
+    '401':'魔搭认证失败，请检查访问令牌是否有效。',
+    '402':'魔搭积分或额度不足，请检查账户用量。',
+    '403':'魔搭拒绝访问，请检查账户绑定、认证及模型权限。',
+    '404':'魔搭模型或接口不可用，请确认模型仍在服务列表中。',
+    '429':'魔搭请求受限，请检查积分、每日额度、频率及并发限制。',
+    '500':'魔搭服务异常，请稍后重试。',
+    '502':'魔搭上游服务异常，请稍后重试。',
+    '503':'魔搭模型服务暂不可用，请稍后重试。',
+    '504':'魔搭上游响应超时，请稍后重试。',
+  };
+  return `${(http&&reasons[http])||'魔搭连接测试失败，请检查网络、访问令牌和模型权限。'}${http?`（HTTP ${http}）`:''}`;
 }
 function glmConnectionFailure(message=''){
   const reasons:Record<string,string>={
@@ -32,7 +48,7 @@ export class LocalSettings {
   private async auth():Promise<Record<string,unknown>>{try{return JSON.parse(await readFile(join(this.root,'auth.json'),'utf8'));}catch(e){if((e as NodeJS.ErrnoException).code==='ENOENT')return {};throw new Error('认证文件无法读取。');}}
   async view(){
     const auth=await this.auth(),settings=this.get();
-    const keyConfiguredByProvider={deepseek:Boolean(auth.deepseek),groq:Boolean(auth.groq),glm:Boolean(auth.glm)||Boolean(process.env.ZHIPU_API_KEY)};
+    const keyConfiguredByProvider={deepseek:Boolean(auth.deepseek),groq:Boolean(auth.groq),glm:Boolean(auth.glm)||Boolean(process.env.ZHIPU_API_KEY),modelscope:Boolean(auth.modelscope)||Boolean(process.env.MODELSCOPE_API_KEY)};
     return {...settings,keyConfigured:keyConfiguredByProvider.deepseek,keyConfiguredByProvider};
   }
   private catalog(){return createModelRuntime(this.root);}
@@ -66,12 +82,13 @@ export class LocalSettings {
     const response=await runtime.completeSimple(model,{messages:[
       {role:'system',content:'You are a teaching assistant. Reply briefly.',timestamp:Date.now()},
       {role:'user',content:'Reply OK.',timestamp:Date.now()},
-    ]},{apiKey,maxTokens:selected.provider==='glm'?64:16,signal:AbortSignal.timeout(selected.provider==='glm'?30000:15000)});
+    ]},{apiKey,maxTokens:['glm','modelscope'].includes(selected.provider)?64:16,signal:AbortSignal.timeout(selected.provider==='modelscope'?60000:selected.provider==='glm'?30000:15000)});
     if(response.stopReason==='aborted')throw new ApplicationError('RUNTIME_ERROR','连接测试超时或已中断。');
     if(response.stopReason==='error'){
-      throw new ApplicationError('RUNTIME_ERROR',selected.provider==='glm'?glmConnectionFailure(response.errorMessage):'连接测试失败，请检查密钥、模型权限或网络。');
+      throw new ApplicationError('RUNTIME_ERROR',selected.provider==='glm'?glmConnectionFailure(response.errorMessage):selected.provider==='modelscope'?modelscopeConnectionFailure(response.errorMessage):'连接测试失败，请检查密钥、模型权限或网络。');
     }
     if(selected.provider==='glm'&&(response.stopReason!=='stop'||!response.content.some(c=>c.type==='text'&&c.text.trim())))throw new ApplicationError('RUNTIME_ERROR','GLM 未返回完整文本，连接测试未通过，请重试或检查模型权限。');
+    if(selected.provider==='modelscope'&&(response.stopReason!=='stop'||!response.content.some(c=>c.type==='text'&&c.text.trim())))throw new ApplicationError('RUNTIME_ERROR','魔搭模型未返回完整文本，连接测试未通过，请重试或检查模型能力。');
     return {connected:true,model:selected,usage:response.usage};
   }
 }

@@ -267,7 +267,7 @@ function renderPreview(container,tab){
 function applyTheme(value,style='vercel'){document.documentElement.dataset.theme=value??'system';document.documentElement.dataset.themeStyle=style;}
 async function showSettings(){
   if(!connected){showConnect();return;}settings=await query({type:'settings.get'});
-  const labels={deepseek:'DeepSeek',groq:'Groq',glm:'GLM（智谱）'};
+  const labels={deepseek:'DeepSeek',groq:'Groq',glm:'GLM（智谱）',modelscope:'魔搭 ModelScope'};
   const provider=el('select',{'aria-label':'模型供应商'},Object.entries(labels).map(([value,label])=>el('option',{value},label)));
   provider.value=Object.hasOwn(labels,settings.model?.provider)?settings.model.provider:'deepseek';
   const themeStyle=el('select',{'aria-label':'主题风格'},[['vercel','Vercel'],['caffeine','Caffeine']].map(([value,label])=>el('option',{value,selected:value===(settings.themeStyle??'vercel')},label)));
@@ -299,6 +299,7 @@ async function showSettings(){
       model.replaceChildren(el('option',{value:''},list.length?'请选择模型':'本地目录没有可用模型'),...list.map(m=>el('option',{value:m.id},m.name===m.id?m.id:`${m.name} · ${m.id}`)));
       if(settings.model?.provider===selectedProvider&&list.some(m=>m.id===settings.model.model))model.value=settings.model.model;
       else if(selectedProvider==='glm'&&list.some(m=>m.id==='glm-4.7-flash'))model.value='glm-4.7-flash';
+      else if(selectedProvider==='modelscope'&&list.some(m=>m.id==='deepseek-ai/DeepSeek-V4.1-Flash-1017'))model.value='deepseek-ai/DeepSeek-V4.1-Flash-1017';
       else if(settings.model?.provider===selectedProvider&&settings.model.model)status.textContent='已保存的模型不在本地目录，请重新选择。';
     }catch{if(version===catalogVersion){model.replaceChildren(el('option',{value:''},'模型目录读取失败'));status.textContent='无法读取模型目录，请重新打开设置。';}}
     finally{if(version===catalogVersion){loading=false;model.disabled=false;refreshControls();}}
