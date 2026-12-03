@@ -17,7 +17,7 @@ export async function startBackendServer(backend:TeachingBackend,options:{port?:
     if(url.origin!==origin){deny();return;}
     if(req.method==='GET'||req.method==='HEAD'){
       const asset=pageAsset(url.pathname);
-      if(asset){try{const body=await readFile(asset.file);res.setHeader('Content-Security-Policy',pagePolicy);res.setHeader('Referrer-Policy','no-referrer');res.writeHead(200,{'Content-Type':asset.mime});res.end(req.method==='HEAD'?undefined:body);}catch{res.writeHead(404);res.end();}return;}
+      if(asset){try{const body=await readFile(asset.file);res.setHeader('Cache-Control',asset.cache);res.setHeader('Content-Security-Policy',pagePolicy);res.setHeader('Referrer-Policy','no-referrer');res.writeHead(200,{'Content-Type':asset.mime});res.end(req.method==='HEAD'?undefined:body);}catch{res.writeHead(404);res.end();}return;}
     }
     const authorized=req.headers.authorization??'',expected=`Bearer ${token}`;
     if(Buffer.byteLength(authorized)!==Buffer.byteLength(expected)||!timingSafeEqual(Buffer.from(authorized),Buffer.from(expected))){deny();return;}

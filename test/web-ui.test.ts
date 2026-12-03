@@ -16,9 +16,18 @@ describe('同源教学页面',()=>{
     try{
       const index=await fetch(`${service.url}/`);expect(index.status).toBe(200);expect(await index.text()).toContain('教学工作台');
       expect(index.headers.get('content-security-policy')).toContain("connect-src 'self'");
-      for(const path of ['/ui/app.js','/ui/style.css','/vendor/marked.js','/vendor/katex.js','/vendor/pdf.mjs','/vendor/pdf.worker.mjs']){
+      expect(index.headers.get('content-security-policy')).toContain("font-src 'self'");
+      expect(index.headers.get('cache-control')).toBe('no-store');
+      for(const path of ['/ui/app.js','/ui/style.css','/ui/theme.css','/ui/fonts.css','/vendor/marked.js','/vendor/katex.js','/vendor/pdf.mjs','/vendor/pdf.worker.mjs']){
         const asset=await fetch(`${service.url}${path}`);expect(asset.status,path).toBe(200);await asset.arrayBuffer();
       }
+      for(const file of ['geist-71dab8bedba3','geist-mono-0e746fc18223','source-han-sans-cn-f87772cec174']){
+        const font=await fetch(`${service.url}/fonts/${file}.woff2`);
+        expect(font.status).toBe(200);expect(font.headers.get('content-type')).toBe('font/woff2');
+        expect(font.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
+        expect(Buffer.from(await font.arrayBuffer()).subarray(0,4).toString()).toBe('wOF2');
+      }
+      expect((await fetch(`${service.url}/fonts/manifest.json`,{headers:{Authorization:'Bearer fixture-ui-test'}})).status).toBe(404);
       const request=(path:string,input:object,authorized=true,origin=service.url)=>fetch(`${service.url}${path}`,{method:'POST',headers:{'Content-Type':'application/json',Origin:origin,...(authorized?{Authorization:'Bearer fixture-ui-test'}:{})},body:JSON.stringify(input)});
       expect((await request('/api/query',{type:'workspace.browse',path:materials},false)).status).toBe(403);
       expect((await request('/api/query',{type:'workspace.browse',path:materials},true,'http://other.invalid')).status).toBe(403);
