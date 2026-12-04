@@ -57,6 +57,10 @@ export interface SessionView {
   createdAt?: string;
   lastUsedAt?: string;
   displayName?: string;
+  customName?: string;
+  pinned?: boolean;
+  sourceDeleted?: boolean;
+  sourceDisplayName?: string;
   displayNumber?: number;
   nodeTitle?: string;
   nodeId?: string;

@@ -13,6 +13,7 @@ export function el(tag, props={}, ...children) {
   return node;
 }
 const paths={
+  pin:'m9 3 6 0-1 6 4 4v2H6v-2l4-4z M12 15v7',
   plus:'M12 5v14M5 12h14', chat:'M4 4h16v12H9l-5 4z M8 8h8m-8 4h5',
   files:'M3 6h7l2 2h9v11H3z', graph:'M5 6h4v4H5zm10 8h4v4h-4z M9 8h4v8h2',
   gear:'M9 3h6l1 3 3 1 2 4-2 3v3l-4 3-3-1-3 1-4-3v-3l-2-3 2-4 3-1z M15 12a3 3 0 1 0-6 0 3 3 0 1 0 6 0',
@@ -55,3 +56,24 @@ export function confirmAction(title,message,action='确认',kind='primary'){
 let timer;
 export function notice(text,error=false){const n=document.querySelector('#notice');n.textContent=text;n.className=error?'show error':'show';clearTimeout(timer);timer=setTimeout(()=>{n.className='';},5200);}
 export function act(fn){return async(...args)=>{try{return await fn(...args);}catch(error){notice(error.message,true);}};}
+
+let dismissContextMenu;
+export function contextMenu(anchor,event,items){
+  event.preventDefault();dismissContextMenu?.();
+  const menu=el('div',{class:'context-menu',role:'menu','aria-label':'对话操作'});
+  const controls=items.map(item=>el('button',{type:'button',role:'menuitem',class:`context-menu-item${item.danger?' danger':''}`,onclick:()=>{close();void act(item.action)();}},icon(item.icon,17),el('span',{},item.label)));
+  menu.append(...controls);document.body.append(menu);
+  const rect=anchor.getBoundingClientRect(),keyboard=event.type==='keydown',x=keyboard?rect.left:event.clientX,y=keyboard?rect.bottom:event.clientY;
+  menu.style.left=`${Math.max(8,Math.min(x,innerWidth-menu.offsetWidth-8))}px`;
+  menu.style.top=`${Math.max(8,Math.min(y,innerHeight-menu.offsetHeight-8))}px`;
+  function close(){menu.remove();document.removeEventListener('pointerdown',outside,true);document.removeEventListener('keydown',key,true);window.removeEventListener('resize',close);document.removeEventListener('scroll',scroll,true);dismissContextMenu=undefined;if(anchor.isConnected)anchor.focus();}
+  function outside(e){if(!menu.contains(e.target))close();}
+  function scroll(e){if(!menu.contains(e.target))close();}
+  function key(e){
+    if(e.key==='Escape'||e.key==='Tab'){e.preventDefault();close();return;}
+    const index=controls.indexOf(document.activeElement);
+    const next=e.key==='ArrowDown'?(index+1)%controls.length:e.key==='ArrowUp'?(index+controls.length-1)%controls.length:e.key==='Home'?0:e.key==='End'?controls.length-1:null;
+    if(next!==null){e.preventDefault();controls[next].focus();}
+  }
+  document.addEventListener('pointerdown',outside,true);document.addEventListener('keydown',key,true);window.addEventListener('resize',close);document.addEventListener('scroll',scroll,true);dismissContextMenu=close;controls[0]?.focus();
+}

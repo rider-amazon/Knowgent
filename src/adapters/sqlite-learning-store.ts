@@ -134,6 +134,20 @@ export class SqliteLearningStore implements PlanningStore {
     this.db.prepare('INSERT INTO backend_objects VALUES (?,?,?,?) ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data,course_id=excluded.course_id').run(kind, id, courseId, JSON.stringify(value));
   }
   remove(kind: string, id: string): void { this.db.prepare('DELETE FROM backend_objects WHERE kind=? AND id=?').run(kind,id); }
+  deleteConversation(id:string):void {
+    const record=this.sessions().find(s=>s.view.id===id);if(!record)throw new Error('Missing session');
+    this.transaction(()=>{
+      const minimal:StoredSession={view:{id,courseId:record.view.courseId,role:record.view.role,status:'closed',routeVersion:record.view.routeVersion,
+        displayName:record.view.displayName,displayNumber:record.view.displayNumber,customName:record.view.customName,nodeId:record.view.nodeId,nodeTitle:record.view.nodeTitle},spec:{role:record.view.role,course:{goal:'',depth:''}}};
+      this.db.prepare('UPDATE sessions SET data=? WHERE id=?').run(JSON.stringify(minimal),id);
+      this.cleanConversationObjects(id);
+    });
+  }
+  private cleanConversationObjects(id:string):void {
+    this.db.prepare('DELETE FROM messages WHERE session_id=?').run(id);
+    this.db.prepare("DELETE FROM backend_objects WHERE (kind IN ('grant','task','card') AND json_extract(data,'$.sessionId')=?) OR (kind='receipt' AND (json_extract(data,'$.result.data.sessionId')=? OR json_extract(data,'$.result.data.session.id')=?))").run(id,id,id);
+    this.db.prepare("DELETE FROM backend_objects WHERE kind='operation' AND json_extract(data,'$.sessionId')=?").run(id);
+  }
   deleteSide(id: string): void {
     const session = this.sessions().find(s => s.view.id === id);
     if (!session || session.view.role !== 'side') throw new Error('Only side sessions may be deleted individually');

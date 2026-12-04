@@ -44,7 +44,7 @@ describe('Pi 演示适配器与 CLI', () => {
     let output = '';
     const sink = new Writable({ write(chunk, _encoding, callback) { output += chunk.toString(); callback(); } });
     await runCli(app, Readable.from(['/route\n/state\n未知会话中的消息\n/teacher missing\n/teacher\n你好\n/history\n/close\n/quit\n']), sink);
-    expect(output).toContain('Teacher Agent');
+    expect(output).toContain('Knowgent');
     expect(output).toContain('请先输入');
     expect(output).toContain('[NOT_FOUND]');
     expect(output).toContain('[工具] read_current_node');

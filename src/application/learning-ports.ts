@@ -11,6 +11,7 @@ export interface StoredSession {
   stateRevision?: number;
 }
 export interface ApplicationPersistence {
+  isSessionBlocked?(id:string,courseId?:string):boolean;
   sessions(): StoredSession[];
   saveSession(session: StoredSession): void;
   conversation(sessionId: string): ConversationMessage[];

@@ -41,6 +41,7 @@ export class TeachingApplication implements ApplicationApi {
     this.planning = options.planning;
     this.extraBindings=options.bindings;
     for (const record of this.persistence?.sessions() ?? []) {
+      if(this.persistence?.isSessionBlocked?.(record.view.id,record.view.courseId))continue;
       if (record.view.status === 'running') {
         record.view.status = 'open'; record.view.interrupted = true;
         this.persistence!.saveSession(record);
@@ -356,7 +357,7 @@ export class TeachingApplication implements ApplicationApi {
     if (!this.persistence?.saveSessionSnapshot) return this.failure(requestId, 'NOT_SUPPORTED', '当前入口不支持持久化侧聊，请使用默认教学入口。');
     const source = this.sessions.get(sourceId);
     const original = this.stored.get(sourceId);
-    if (!source || !original) return this.failure(requestId, 'NOT_FOUND', '来源会话不存在。');
+    if (this.retired.has(sourceId)||!source || !original) return this.failure(requestId, 'NOT_FOUND', '来源会话不存在。');
     if (source.role === 'side') return this.failure(requestId, 'FORBIDDEN', '本阶段只从 main 或 teacher 创建侧聊，不继续嵌套派生。');
     if (source.status === 'running' || this.cloning.has(source.id)) return this.failure(requestId, 'BUSY', '来源会话运行或复制中，请稍后创建侧聊。');
     const previous = source.status;
@@ -373,6 +374,7 @@ export class TeachingApplication implements ApplicationApi {
     try {
       await this.ensureRuntime(source);
       const reference = await this.runtime.open(session.id, record.spec, { cloneFrom: sourceId, allowEmpty: false, readFile:this.extraBindings?.(session.id).readFile });
+      if(this.retired.has(sourceId)){await this.runtime.close(session.id);throw new Error('Source was deleted while cloning');}
       if (!reference) throw new Error('Side runtime requires a persistent snapshot');
       record.reference = reference;
       this.persistence.saveSessionSnapshot(record, messages);
@@ -396,7 +398,7 @@ export class TeachingApplication implements ApplicationApi {
     if (input.type === 'course.list') return { ok: true, requestId, data: { kind: 'courses', courses: this.planning?.courses() ?? [] } };
     if (input.type === 'conversation.get') {
       const session = this.sessions.get(input.sessionId);
-      if (!session) return this.failure(requestId, 'NOT_FOUND', '会话不存在。');
+      if (!session||this.retired.has(session.id)) return this.failure(requestId, 'NOT_FOUND', '会话不存在或已删除。');
       return { ok: true, requestId, data: structuredClone({ kind: 'conversation', session, messages: this.conversations.get(session.id)! }) };
     }
     const course = this.courses.course(input.courseId);
@@ -411,7 +413,7 @@ export class TeachingApplication implements ApplicationApi {
         data = { kind: 'route', route }; break;
       }
       case 'state.list': data = { kind: 'states', states: this.courses.states(input.courseId) }; break;
-      case 'session.list': data = { kind: 'sessions', sessions: [...this.sessions.values()].filter((item) => item.courseId === input.courseId) }; break;
+      case 'session.list': data = { kind: 'sessions', sessions: [...this.sessions.values()].filter((item) => item.courseId === input.courseId&&!this.retired.has(item.id)) }; break;
       case 'report.list': data = { kind: 'reports', reports: this.learning?.reports(input.courseId) ?? [] }; break;
       case 'evidence.list': data = { kind: 'evidence', evidence: this.learning?.evidence(input.courseId) ?? [] }; break;
       case 'change.list': data = { kind: 'changes', changes: this.learning?.changes(input.courseId) ?? [] }; break;
@@ -438,6 +440,15 @@ export class TeachingApplication implements ApplicationApi {
     return this.disposal;
   }
   async stop(id:string):Promise<void> {const active=this.activeRuns.get(id);if(active)this.stoppedRuns.add(active.runId);await this.runtime.stop?.(id); }
+  updatePresentation(id:string,patch:Pick<SessionView,'customName'|'pinned'>):SessionView {
+    const view=this.sessions.get(id);if(!view||this.retired.has(id))throw new ApplicationError('NOT_FOUND','会话不存在或已删除。');
+    Object.assign(view,patch);this.saveSession(view);return structuredClone(view);
+  }
+  sourceRemoved(id:string,label:string):void {
+    for(const view of this.sessions.values())if(view.sourceSessionId===id&&!this.retired.has(view.id)){
+      Object.assign(view,{sourceDeleted:true,sourceDisplayName:label});this.saveSession(view);
+    }
+  }
   retire(ids:string[]):void { for(const id of ids){this.retired.add(id);this.runtime.retire?.(id);} }
   async forget(ids:string[]):Promise<void> {
     for(const id of ids){await this.runtime.close(id);this.sessions.delete(id);this.stored.delete(id);this.conversations.delete(id);this.activeRuntime.delete(id);}

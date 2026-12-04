@@ -234,3 +234,95 @@ describe('7D actual HTTP',()=>{
     const {app}=await setup(),server=await startBackendServer(app);try{const controller=new AbortController();const response=await fetch(server.url+'/api/events?after=0',{headers:{Authorization:`Bearer ${server.token}`},signal:controller.signal});const reader=response.body!.getReader();const first=new TextDecoder().decode((await reader.read()).value);expect(first).toContain(app.instanceId);controller.abort();const before=app.scheduler.list().length;const state:any=await app.query({type:'backend.state',after:0});expect(state.data.instanceId).toBe(app.instanceId);expect(app.scheduler.list().length).toBe(before);}finally{await server.close();}
   });
 });
+
+
+describe('会话右键操作后端',()=>{
+  it('重命名和置顶适用三种角色，运行后和重启后保留，不改节点名称和编号',async()=>{
+    const {app,root}=await setup();const main=(await command(app,{type:'session.open-main',courseId:'demo'})).session;
+    const teacher=(await command(app,{type:'session.open-teacher',courseId:'demo',nodeId:'loop'})).session;
+    const side=(await command(app,{type:'session.open-side',sourceSessionId:main.id})).session;
+    for(const session of [main,teacher,side]){
+      const before=app.store.sessions().find(s=>s.view.id===session.id)!;
+      await command(app,{type:'session.rename',sessionId:session.id,name:`  自定义 ${session.role}  `});
+      await command(app,{type:'session.pin',sessionId:session.id,pinned:true});await send(app,session.id,'保留名称');
+      const view=(await query(app,{type:'conversation.get',sessionId:session.id})).session;
+      expect(view.customName).toBe(`自定义 ${session.role}`);expect(view.pinned).toBe(true);expect(view.displayNumber).toBe(before.view.displayNumber);expect(view.nodeTitle).toBe(before.view.nodeTitle);
+    }
+    expect(await app.execute({type:'session.rename',sessionId:teacher.id,name:'  '})).toMatchObject({ok:false});
+    expect(app.store.route('demo')!.nodes[0].title).toBe('循环求和');
+    await app.dispose();const reopened=new TeachingBackend(join(root,'data'));apps.push(reopened);
+    const list=(await query(reopened,{type:'session.list',courseId:'demo'})).sessions;expect(list).toHaveLength(3);expect(list.every((s:any)=>s.pinned&&s.customName)).toBe(true);
+    await command(reopened,{type:'session.pin',sessionId:teacher.id,pinned:false});expect((await query(reopened,{type:'conversation.get',sessionId:teacher.id})).session.pinned).toBe(false);
+  });
+  it('删除已审查 teacher 清理完整历史和文件，保留报告、证据、状态、新 teacher 的交接和独立侧聊',async()=>{
+    const {app,root}=await setup();const main=(await command(app,{type:'session.open-main',courseId:'demo'})).session;
+    const teacher=(await command(app,{type:'session.open-teacher',courseId:'demo',nodeId:'loop'})).session;
+    await send(app,teacher.id,'开始练习');await send(app,teacher.id,'6');await command(app,{type:'session.finish',sessionId:teacher.id});await app.scheduler.idle();
+    const report=app.store.reports('demo')[0];expect(report.status).toBe('merged');
+    const state=app.store.states('demo'),evidence=app.store.evidence('demo'),original=app.store.sessions().find(s=>s.view.id===teacher.id)!;
+    const side=(await command(app,{type:'session.open-side',sourceSessionId:teacher.id})).session;
+    expect(app.store.conversation(teacher.id).length).toBeGreaterThan(0);
+    await command(app,{type:'session.delete',sessionId:teacher.id,confirm:true});
+    expect(app.store.reports('demo')).toEqual([report]);expect(app.store.states('demo')).toEqual(state);expect(app.store.evidence('demo')).toEqual(evidence);
+    expect(app.store.conversation(teacher.id)).toEqual([]);await expect(access(original.reference!.file)).rejects.toThrow();
+    expect(app.store.sessions().find(s=>s.view.id===teacher.id)!.reference).toBeUndefined();
+    expect(app.store.objects('task').some((t:any)=>t.sessionId===teacher.id)).toBe(false);
+    const snapshot=app.store.object<Array<{entryId:string;role:string;text:string}>>('report-evidence',teacher.id)!;
+    for(const criterion of report.payload.criteria)for(const ref of criterion.evidence)expect(snapshot.find(e=>e.entryId===ref.entryId)?.text).toContain(ref.quote);
+    expect(await app.query({type:'conversation.get',sessionId:teacher.id})).toMatchObject({ok:false});
+    expect(await app.core.execute({type:'session.open-side',sourceSessionId:teacher.id})).toMatchObject({ok:false});
+    expect((await query(app,{type:'conversation.get',sessionId:side.id})).session.sourceDeleted).toBe(true);expect((await send(app,side.id,'继续讨论')).status).toBe('succeeded');
+    const route=app.store.route('demo')!;app.store.saveRoute({...route,nodes:[...route.nodes,{id:'next',title:'下一个节点',goal:'继续练习',criteria:['正确计算 sum(range(4)) 的结果']}]});
+    app.store.setState('demo',{nodeId:'next',progress:'未开始',mastery:'未知',revision:0});
+    const preparation=await query(app,{type:'teacher.prepare',courseId:'demo',nodeId:'next'});
+    const next=(await command(app,{type:'session.open-teacher',courseId:'demo',nodeId:'next',selection:{fingerprint:preparation.fingerprint,reports:{loop:report.id}}})).session;
+    expect(app.store.sessions().find(s=>s.view.id===next.id)!.learningHistory![0].report).toEqual(report);
+    await app.dispose();const reopened=new TeachingBackend(join(root,'data'));apps.push(reopened);
+    expect((await query(reopened,{type:'session.list',courseId:'demo'})).sessions.some((s:any)=>s.id===teacher.id)).toBe(false);
+    expect(await reopened.execute({type:'message.send',sessionId:teacher.id,text:'不能恢复'})).toMatchObject({ok:false});
+    expect(await reopened.core.execute({type:'session.resume',sessionId:teacher.id})).toMatchObject({ok:false});
+    expect(reopened.store.reports('demo')).toEqual([report]);await command(reopened,{type:'session.delete',sessionId:teacher.id,confirm:true});
+    expect((await query(reopened,{type:'conversation.get',sessionId:main.id})).session.id).toBe(main.id);
+  });
+  it('待审报告阻止删除 teacher 和 main；失败后可重试且不遗失证据',async()=>{
+    const {app}=await setup();const main=(await command(app,{type:'session.open-main',courseId:'demo'})).session;
+    const teacher=(await command(app,{type:'session.open-teacher',courseId:'demo',nodeId:'loop'})).session;
+    await send(app,teacher.id,'开始练习');await send(app,teacher.id,'6');await command(app,{type:'session.finish',sessionId:teacher.id});await app.scheduler.idle();
+    const report=app.store.reports('demo')[0];app.store.saveReport({...report,status:'pending'});
+    for(const id of [main.id,teacher.id])expect(await app.execute({type:'session.delete',sessionId:id,confirm:true})).toMatchObject({ok:false,error:{code:'CONFLICT'}});
+    expect(app.store.conversation(teacher.id).length).toBeGreaterThan(0);expect(app.store.object('deleting',teacher.id)).toBeUndefined();
+    app.store.saveReport(report);const forget=vi.spyOn(app.core,'forget').mockRejectedValueOnce(new Error('fixture close failure'));
+    expect(await app.execute({type:'session.delete',sessionId:teacher.id,confirm:true})).toMatchObject({ok:false});expect(app.store.object('report-evidence',teacher.id)).toBeDefined();
+    forget.mockRestore();await command(app,{type:'session.delete',sessionId:teacher.id,confirm:true});expect(app.store.reports('demo')).toEqual([report]);
+  });
+  it('删除 main 保留课程初始化和已派生侧聊，可打开新的 main',async()=>{
+    const {app,workspace,root}=await setup();const main=await teaching(app,workspace);
+    await command(app,{type:'course.clarify',courseId:main.courseId,expectedRevision:1,fields:{goal:'持久目标',basis:'持久基础',depth:'持久深度'}});
+    const plan=app.store.planning(main.courseId),course=app.store.course(main.courseId),route=app.store.route(main.courseId);
+    const side=(await command(app,{type:'session.open-side',sourceSessionId:main.id})).session;
+    await command(app,{type:'session.delete',sessionId:main.id,confirm:true});
+    expect(app.store.planning(main.courseId)).toEqual(plan);expect(app.store.course(main.courseId)).toEqual(course);expect(app.store.route(main.courseId)).toEqual(route);
+    expect((await query(app,{type:'conversation.get',sessionId:side.id})).session.sourceDeleted).toBe(true);
+    const replacement=(await command(app,{type:'session.open-main',courseId:main.courseId})).session;
+    expect(replacement.id).not.toBe(main.id);expect(app.store.sessions().find(s=>s.view.id===replacement.id)!.spec.course).toMatchObject({goal:'持久目标',basis:'持久基础',depth:'持久深度'});
+    await app.dispose();const reopened=new TeachingBackend(join(root,'data'));apps.push(reopened);
+    expect((await query(reopened,{type:'session.list',courseId:main.courseId})).sessions.map((s:any)=>s.id)).toEqual([side.id,replacement.id]);
+  });
+});
+
+
+it('单独删除正在运行的 main，同样阻止忽略取消后的迟到写入及消息排队',async()=>{
+  const {app}=await setup();const main=(await command(app,{type:'session.open-main',courseId:'demo'})).session;
+  let start!:()=>void,release!:()=>void;const started=new Promise<void>(resolve=>{start=resolve;}),gate=new Promise<void>(resolve=>{release=resolve;});
+  const manager=(app.runtime as any).sessions.get(main.id).session.sessionManager;
+  vi.spyOn(app.runtime,'send').mockImplementation(async(_id,_text,emit)=>{start();await gate;emit({type:'text',delta:'SINGLE_DELETE_LATE_TEXT'});return 'SINGLE_DELETE_LATE_TEXT';});vi.spyOn(app.runtime,'stop').mockResolvedValue();
+  try{
+    await command(app,{type:'message.send',sessionId:main.id,text:'正在执行'});await started;
+    await command(app,{type:'message.send',sessionId:main.id,text:'排队消息'});
+    await command(app,{type:'session.delete',sessionId:main.id,confirm:true});
+    expect(()=>manager.appendCustomEntry('late',{})).toThrow('retired');
+    expect(await app.execute({type:'message.send',sessionId:main.id,text:'禁止重开'})).toMatchObject({ok:false});
+  }finally{release();await app.scheduler.idle();}
+  expect(app.store.conversation(main.id)).toEqual([]);expect(app.store.objects('task').some((t:any)=>t.sessionId===main.id)).toBe(false);
+  expect(JSON.stringify(await app.query({type:'backend.state'}))).not.toContain('SINGLE_DELETE_LATE_TEXT');
+});

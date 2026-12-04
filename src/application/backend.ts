@@ -41,7 +41,7 @@ export class TeachingBackend {
     this.runtime=new PiLearningRuntime(join(root,'pi'),id=>this.store.sessions().find(s=>s.view.id===id)?.reference,options.model ?? this.settings.get().model);
     this.files=new FileAccess(this.store,root);this.revisions=new RouteRevisions(this.store);
     this.planning=new CoursePlanning(this.store,new PiCoursePlanner(join(root,'pi'),options.model ?? this.settings.get().model));
-    this.core=new TeachingApplication(this.store,this.runtime,{persistence:this.store,planning:this.planning,learning:new ReportCoordinator(this.store,(id,entry)=>this.runtime.readOriginal(id,entry)),bindings:id=>this.bindings(id)});
+    this.core=new TeachingApplication(this.store,this.runtime,{persistence:this.store,planning:this.planning,learning:new ReportCoordinator(this.store,async(id,entry)=>this.store.object<Array<{entryId:string;role:'user';text:string}>>('report-evidence',id)?.find(e=>e.entryId===entry)??await this.runtime.readOriginal(id,entry)),bindings:id=>this.bindings(id)});
     this.core.subscribe(e=>this.publish(e.type,e));
     this.scheduler=new RunScheduler(this.store,t=>this.run(t),id=>this.core.stop(id),t=>{
       if(t.sessionId==='$connection-test'&&t.status!=='queued'&&t.status!=='running'&&typeof t.command.requestId==='string')this.connectionTestKeys.delete(t.command.requestId);
@@ -53,7 +53,7 @@ export class TeachingBackend {
   private publish(type:string,data:object):void {const event:BackendEvent={...data,type,sequence:++this.sequence,instanceId:this.instanceId};this.events.push(event);if(this.events.length>10000)this.events.shift();for(const l of this.listeners)try{l(structuredClone(event));}catch{/* display failure isolated */}}
   subscribe(listener:(e:BackendEvent)=>void):()=>void{this.listeners.add(listener);return()=>{this.listeners.delete(listener);};}
   private course(id:string){const c=this.store.course(id);if(!c||this.store.object('deleting',id))throw new ApplicationError('NOT_FOUND','教学不存在或正在删除。');return c;}
-  private session(id:string){const s=this.store.sessions().find(s=>s.view.id===id);if(!s||this.store.object('deleting',id))throw new ApplicationError('NOT_FOUND','会话不存在或正在删除。');this.course(s.view.courseId);return s;}
+  private session(id:string){const s=this.store.sessions().find(s=>s.view.id===id);if(!s||this.store.isSessionBlocked(id,s.view.courseId))throw new ApplicationError('NOT_FOUND','会话不存在或正在删除。');this.course(s.view.courseId);return s;}
   private bindings(id:string):Partial<RuntimeBindings> {
     const atOpen=this.store.sessions().find(s=>s.view.id===id);
     let planningRevision=atOpen?this.store.planning(atOpen.view.courseId)?.revision:undefined;
@@ -85,7 +85,7 @@ export class TeachingBackend {
     if(result.ok&&task.command.type==='session.finish') {
       const report=this.store.reports(task.courseId).find(r=>r.teacherId===task.sessionId);
       if(report?.status==='pending'){
-        let main=this.store.sessions().filter(s=>s.view.courseId===task.courseId&&s.view.role==='main'&&s.view.status!=='closed').at(-1)?.view;
+        let main=this.store.sessions().filter(s=>s.view.courseId===task.courseId&&s.view.role==='main'&&s.view.status!=='closed'&&!this.store.isSessionBlocked(s.view.id,s.view.courseId)).at(-1)?.view;
         if(!main){const opened=await this.core.execute({type:'session.open-main',courseId:task.courseId});if(opened.ok&&opened.data.kind==='session')main=opened.data.session;}
         if(main&&!this.scheduler.list().some(t=>t.command.type==='report.review'&&t.command.reportId===report.id&&['queued','running','paused'].includes(t.status)))this.scheduler.enqueue(main.id,task.courseId,{type:'report.review',sessionId:main.id,reportId:report.id},task.model);
       }
@@ -112,10 +112,10 @@ export class TeachingBackend {
   }
   private async handle(c:import('typebox').Static<typeof BackendCommandSchema>):Promise<unknown> {
     if('courseId'in c&&c.type!=='teaching.delete')this.course(c.courseId);
-    if('sessionId'in c&&c.type!=='side.delete')this.session(c.sessionId);
+    if('sessionId'in c&&c.type!=='side.delete'&&c.type!=='session.delete')this.session(c.sessionId);
     switch(c.type){
-      case 'route.generate':{let main=this.store.sessions().find(s=>s.view.courseId===c.courseId&&s.view.role==='main'&&s.view.status!=='closed');if(!main){const result=this.unwrap(await this.core.execute({type:'session.open-main',courseId:c.courseId}));if(result.kind==='session')main=this.session(result.session.id);}if(!main)throw new ApplicationError('NOT_FOUND','请先打开main。');return this.scheduler.enqueue(main.view.id,c.courseId,c,this.settings.get().model);}
-      case 'teaching.create':{const workspace=await realpath(c.workspace);if(!(await stat(workspace)).isDirectory())throw new ApplicationError('INVALID_INPUT','请选择文件夹。');const id=`teaching-${createHash('sha256').update(c.requestId!).digest('hex').slice(0,32)}`;if(this.store.object('deleted',id))throw new ApplicationError('NOT_FOUND','原教学已删除；重新创建请使用新操作标识。');const existing=this.store.course(id);if(existing){if(existing.title!==c.title||existing.workspace!==workspace)throw new ApplicationError('CONFLICT','创建标识已用于其他教学。');const main=this.store.sessions().find(s=>s.view.courseId===id&&s.view.role==='main');if(main)return {kind:'session',session:main.view};}else this.store.transaction(()=>{this.store.saveCourse({id,title:c.title,workspace,goal:'',depth:'',fixture:!this.settings.get().model});this.store.savePlanning({courseId:id,revision:1,input:{goal:''},status:'needs_clarification',questions:[{field:'basis',question:'请在main中说明目标、基础和希望达到的深度。'}]});});return this.unwrap(await this.core.execute({type:'session.open-main',courseId:id}));}
+      case 'route.generate':{let main=this.store.sessions().find(s=>s.view.courseId===c.courseId&&s.view.role==='main'&&s.view.status!=='closed'&&!this.store.isSessionBlocked(s.view.id,s.view.courseId));if(!main){const result=this.unwrap(await this.core.execute({type:'session.open-main',courseId:c.courseId}));if(result.kind==='session')main=this.session(result.session.id);}if(!main)throw new ApplicationError('NOT_FOUND','请先打开main。');return this.scheduler.enqueue(main.view.id,c.courseId,c,this.settings.get().model);}
+      case 'teaching.create':{const workspace=await realpath(c.workspace);if(!(await stat(workspace)).isDirectory())throw new ApplicationError('INVALID_INPUT','请选择文件夹。');const id=`teaching-${createHash('sha256').update(c.requestId!).digest('hex').slice(0,32)}`;if(this.store.object('deleted',id))throw new ApplicationError('NOT_FOUND','原教学已删除；重新创建请使用新操作标识。');const existing=this.store.course(id);if(existing){if(existing.title!==c.title||existing.workspace!==workspace)throw new ApplicationError('CONFLICT','创建标识已用于其他教学。');const main=this.store.sessions().find(s=>s.view.courseId===id&&s.view.role==='main'&&!this.store.isSessionBlocked(s.view.id,s.view.courseId));if(main)return {kind:'session',session:main.view};}else this.store.transaction(()=>{this.store.saveCourse({id,title:c.title,workspace,goal:'',depth:'',fixture:!this.settings.get().model});this.store.savePlanning({courseId:id,revision:1,input:{goal:''},status:'needs_clarification',questions:[{field:'basis',question:'请在main中说明目标、基础和希望达到的深度。'}]});});return this.unwrap(await this.core.execute({type:'session.open-main',courseId:id}));}
       case 'editor.save':return this.revisions.save(c.courseId,c.target,c.expectedRevision,c.canvas);
       case 'editor.move':return this.revisions.move(c.courseId,c.target,c.expectedRevision,c.direction);
       case 'route.save-formal':{const route=this.revisions.apply(c.courseId,c.expectedVersion,c.canvas,c.choices);this.publish('card.route-applied',{courseId:c.courseId,route});return route;}
@@ -144,7 +144,8 @@ export class TeachingBackend {
         this.connectionTestKeys.set(c.requestId!,c.draft.apiKey.trim());
         return task;
       }
-      case 'teaching.delete':case 'side.delete':return deleteHistory(this,c);
+      case 'session.rename':case 'session.pin':{const session=this.core.updatePresentation(c.sessionId,c.type==='session.rename'?{customName:c.name.trim()}:{pinned:c.pinned});this.publish('session.presentation-changed',{sessionId:c.sessionId,courseId:session.courseId,session});return {session};}
+      case 'teaching.delete':case 'side.delete':case 'session.delete':return deleteHistory(this,c);
       default:{if(c.type==='session.open-main'||c.type==='session.open-teacher'||c.type==='session.next'){
           // Existing sessions use submission-time model snapshots; new sessions use current settings.
           this.runtimeDefaultModel();
