@@ -71,7 +71,7 @@ describe('Pi 演示适配器与 CLI', () => {
     const cwd = await root();
     const entry = new URL('../src/main.ts', import.meta.url);
     const result = await new Promise<{ code: number | null; out: string; err: string }>((resolve, reject) => {
-      const child = spawn(process.execPath, [fileURLToPath(entry), '--json'], { cwd, stdio: 'pipe' });
+      const child = spawn(process.execPath, [fileURLToPath(entry), '--json'], { cwd, stdio: 'pipe',env:{...process.env,TEACHER_DATA_ROOT:cwd} });
       let out = ''; let err = '';
       child.stdout.on('data', (chunk) => { out += chunk.toString(); });
       child.stderr.on('data', (chunk) => { err += chunk.toString(); });

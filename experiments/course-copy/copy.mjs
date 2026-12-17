@@ -2,6 +2,7 @@ import Database from 'better-sqlite3';
 import {randomUUID,createHash} from 'node:crypto';
 import {readFile,writeFile,mkdir} from 'node:fs/promises';
 import {join,resolve,dirname} from 'node:path';
+import {resolveSessionReference} from '../../src/adapters/session-paths.ts';
 import {SessionManager} from '@earendil-works/pi-coding-agent';
 
 // Explicit one-shot local data operation. No API keys or model requests.
@@ -28,12 +29,12 @@ for(const row of snapshot.messages){const m=JSON.parse(row.data);if(m.runId&&!id
 const allowedObjects=new Set(['card','layout','route-version','session-number','notification','teaching-title']);
 for(const row of snapshot.backend_objects.filter(r=>allowedObjects.has(r.kind)&&['card','notification'].includes(r.kind)))ids.set(row.id,randomUUID());
 for(const row of snapshot.sessions){const record=JSON.parse(row.data),ref=record.reference;if(!ref)continue;
-  if(dirname(resolve(ref.file))!==join(root,'pi','sessions'))throw new Error('来源会话文件不在预期目录');
-  let raw;try{raw=await readFile(ref.file,'utf8');}catch(error){if(error.code==='ENOENT'&&!snapshot.messages.some(m=>m.session_id===row.id)){emptySessions.add(ids.get(row.id));continue;}throw error;}
+  const sourcePath=resolveSessionReference(root,ref).path;
+  let raw;try{raw=await readFile(sourcePath,'utf8');}catch(error){if(error.code==='ENOENT'&&!snapshot.messages.some(m=>m.session_id===row.id)){emptySessions.add(ids.get(row.id));continue;}throw error;}
   const entries=raw.trimEnd().split('\n').map(line=>JSON.parse(line));
   if(entries[0].type!=='session'||entries[0].id!==ref.sessionId)throw new Error('来源 Pi 身份不匹配');
   const id=randomUUID(),path=join(root,'pi','sessions',`${new Date().toISOString().replaceAll(':','-')}_${id}.jsonl`);
-  ids.set(ref.sessionId,id);ids.set(ref.file,path);files.push({source:ref.file,hash:hash(raw),path,entries,id});
+  ids.set(ref.sessionId,id);ids.set(ref.file,resolveSessionReference(root,{sessionId:id,file:path}).reference.file);files.push({source:sourcePath,hash:hash(raw),path,entries,id});
 }
 function rewrite(value){
   if(Array.isArray(value))return value.map(rewrite);

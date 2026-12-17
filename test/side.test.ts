@@ -62,14 +62,14 @@ describe('顺序6持久化侧聊', () => {
     await send(app, teacher, 'SOURCE_AT_CLONE');
     const before = history(app, teacher); const state = query(app, 'state.list');
     const reference = (await records(root)).find((r) => r.view.id === teacher)!.reference!;
-    const raw = await readFile(reference.file, 'utf8');
+    const raw = await readFile(join(root,reference.file), 'utf8');
     const first = await side(app, teacher); const second = await side(app, teacher);
     expect(first).toMatchObject({ role: 'side', sourceSessionId: teacher, sourceRole: 'teacher', nodeId: 'loop', status: 'open' });
     expect(first.id).not.toBe(second.id);
     expect(history(app, first.id).messages.map((m) => m.text)).toEqual(before.messages.map((m) => m.text));
     expect(history(app, first.id).messages[0].inheritedFrom).toEqual({ sessionId: teacher, messageId: before.messages[0].id });
     expect(history(app, first.id).messages[0].id).not.toBe(before.messages[0].id);
-    expect(await readFile(reference.file, 'utf8')).toBe(raw);
+    expect(await readFile(join(root,reference.file), 'utf8')).toBe(raw);
     await send(app, first.id, 'FIRST_SIDE_ONLY'); await send(app, second.id, 'SECOND_SIDE_ONLY');
     await send(app, teacher, 'SOURCE_AFTER_CLONE');
     expect(JSON.stringify(history(app, first.id))).not.toContain('SECOND_SIDE_ONLY');
@@ -82,7 +82,7 @@ describe('顺序6持久化侧聊', () => {
     const root = await temp(); let app = tracked(root); const main = await open(app, 'main');
     const first = await side(app, main); const second = await side(app, main);
     const saved = await records(root);
-    for (const id of [first.id, second.id]) expect(await readFile(saved.find((r) => r.view.id === id)!.reference!.file, 'utf8')).toContain('"type":"session"');
+    for (const id of [first.id, second.id]) expect(await readFile(join(root,saved.find((r) => r.view.id === id)!.reference!.file), 'utf8')).toContain('"type":"session"');
     await execute(app, { type: 'session.close', sessionId: first.id }); await app.dispose(); app = tracked(root);
     expect(history(app, first.id).session.status).toBe('closed');
     await execute(app, { type: 'session.resume', sessionId: first.id }); await send(app, first.id, 'CONTINUE_EMPTY_SOURCE_SIDE');
@@ -126,7 +126,7 @@ describe('顺序6持久化侧聊', () => {
     expect(history(app, another).messages).toHaveLength(0);
     await send(app, another, '开始');
     const ref = (await records(root)).find((r) => r.view.id === another)!.reference!;
-    expect(await readFile(ref.file, 'utf8')).not.toContain('SIDE_NOT_FORMAL_EVIDENCE_X92');
+    expect(await readFile(join(root,ref.file), 'utf8')).not.toContain('SIDE_NOT_FORMAL_EVIDENCE_X92');
     expect(query(app, 'evidence.list')).toMatchObject({ evidence: [] }); expect(query(app, 'report.list')).toMatchObject({ reports: [] });
   });
   it('不同课程的侧聊按真实来源归属，客户端不能替换courseId', async () => {
@@ -161,7 +161,7 @@ describe('顺序6持久化侧聊', () => {
     const root = await temp(); const app = tracked(root); const main = await open(app, 'main'); const s = await side(app, main);
     await execute(app, { type: 'session.close', sessionId: s.id });
     const ref = (await records(root)).find((r) => r.view.id === s.id)!.reference!;
-    await unlink(ref.file);
+    await unlink(join(root,ref.file));
     expect(await app.execute({ type: 'session.resume', sessionId: s.id })).toMatchObject({ ok: false, error: { code: 'RUNTIME_ERROR' } });
     expect(history(app, s.id).session.status).toBe('closed');
   });

@@ -13,6 +13,6 @@ if (args.some((arg) => !['--json', '--interface-demo'].includes(arg))) {
   const model = process.env.TEACHER_MODEL_ID;
   if (Boolean(provider) !== Boolean(model)) {
     console.error('TEACHER_MODEL_PROVIDER 与 TEACHER_MODEL_ID 必须同时设置。'); process.exitCode = 1;
-  } else try { await runCli(args.includes('--interface-demo') ? createDemoApplication() : createLearningApplication(undefined, provider && model ? { model: { provider, model } } : {}), process.stdin, process.stdout, args.includes('--json')); }
+  } else try { await runCli(args.includes('--interface-demo') ? createDemoApplication(process.env.TEACHER_DATA_ROOT) : createLearningApplication(process.env.TEACHER_DATA_ROOT, provider && model ? { model: { provider, model } } : {}), process.stdin, process.stdout, args.includes('--json')); }
   catch { console.error('CLI 运行失败。'); process.exitCode = 1; }
 }

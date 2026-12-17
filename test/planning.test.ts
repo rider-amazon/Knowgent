@@ -237,7 +237,7 @@ describe('多节点教学与恢复', () => {
         const record = JSON.parse(stored.data);
         expect(record.spec.node.title).toBe(nodes[1].title);
         expect(record.spec.prerequisites).toMatchObject([{ title: nodes[0].title, mastery: '已验证' }]);
-        const transcript = await readFile(record.reference.file, 'utf8');
+        const transcript = await readFile(join(root,record.reference.file), 'utf8');
         expect(transcript).not.toContain('1 + 2 的结果是什么');
         expect(transcript).not.toContain(firstTeacher);
       } finally { db.close(); }
@@ -267,7 +267,7 @@ describe('多节点教学与恢复', () => {
       try {
         const stored = db.prepare('SELECT data FROM sessions WHERE id=?').get(reviewer) as { data: string };
         const record = JSON.parse(stored.data);
-        const entries = (await readFile(record.reference.file, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+        const entries = (await readFile(join(root,record.reference.file), 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
         const latest = entries.filter((entry) => entry.type === 'custom_message' && entry.customType === 'current-course').at(-1);
         expect(JSON.parse(latest.content)).toMatchObject({ nodes: [expect.objectContaining({ mastery: '已验证' }), expect.objectContaining({ mastery: '未知' }), expect.anything()] });
       } finally { db.close(); }

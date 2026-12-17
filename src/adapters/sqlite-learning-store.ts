@@ -1,5 +1,6 @@
 import { mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname,resolve } from 'node:path';
+import {migrateSessionReferences,resolveSessionReference} from './session-paths.ts';
 import Database from 'better-sqlite3';
 import type { ConversationMessage } from '../application/contracts.ts';
 import type { StoredSession } from '../application/learning-ports.ts';
@@ -10,7 +11,10 @@ import type { EvidenceRecord, StateChange, TeachingReport } from '../domain/repo
 
 export class SqliteLearningStore implements PlanningStore {
   private readonly db: Database.Database;
+  private readonly dataRoot:string;
+  readonly sessionPathMigration:{changed:number;backup:string|null};
   constructor(file: string, seed: { course: CourseView; route: RouteView; states: NodeStateView[] }) {
+    this.dataRoot=resolve(dirname(file));
     mkdirSync(dirname(file), { recursive: true });
     this.db = new Database(file);
     const version = this.db.pragma('user_version', { simple: true }) as number;
@@ -32,6 +36,7 @@ export class SqliteLearningStore implements PlanningStore {
       CREATE TABLE IF NOT EXISTS backend_objects (kind TEXT NOT NULL, id TEXT NOT NULL, course_id TEXT NOT NULL, data TEXT NOT NULL CHECK(json_valid(data)), PRIMARY KEY(kind,id));
       PRAGMA user_version = 3;
     `)); } catch(error) {this.db.close();throw error;}
+    try{this.sessionPathMigration=migrateSessionReferences(this.db,this.dataRoot);}catch(error){this.db.close();throw error;}
     this.transaction(() => {
       if (this.course(seed.course.id)||this.object('deleted',seed.course.id)) return;
       this.db.prepare('INSERT INTO courses VALUES (?,?)').run(seed.course.id, JSON.stringify(seed.course));
@@ -83,6 +88,7 @@ export class SqliteLearningStore implements PlanningStore {
   sessions(): StoredSession[] { return this.many('SELECT data FROM sessions ORDER BY rowid'); }
   saveSession(record: StoredSession): void {
     if(this.isSessionBlocked(record.view.id,record.view.courseId))throw new Error('Session is being deleted');
+    if(record.reference)record.reference=resolveSessionReference(this.dataRoot,record.reference).reference;
     this.transaction(() => {
       const existing = this.one<StoredSession>('SELECT data FROM sessions WHERE id=?', record.view.id);
       const source = record.view.sourceSessionId ? this.one<StoredSession>('SELECT data FROM sessions WHERE id=?', record.view.sourceSessionId) : undefined;

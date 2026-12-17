@@ -2,6 +2,7 @@ import type { ConversationMessage, CourseReader, RuntimeSessionSpec, SessionView
 import type { EvidenceRecord, ReportPayload, ReportReviewContext, StateChange, TeachingReport } from '../domain/reports.ts';
 import type { NodeStateView } from '../domain/types.ts';
 
+// Persisted file is relative to the application data root; SDK-local references may be absolute.
 export interface RuntimeReference { sessionId: string; file: string }
 export interface StoredSession {
   view: SessionView;

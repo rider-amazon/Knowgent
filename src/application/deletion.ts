@@ -2,6 +2,7 @@ import { realpath, lstat, readFile, unlink } from 'node:fs/promises';
 import { resolve, join, dirname } from 'node:path';
 import type { TeachingBackend } from './backend.ts';
 import { ApplicationError } from './errors.ts';
+import {resolveSessionReference} from '../adapters/session-paths.ts';
 import { inside } from '../adapters/local-files.ts';
 
 export async function deleteHistory(backend:TeachingBackend,c:{type:'teaching.delete';courseId:string}|{type:'side.delete'|'session.delete';sessionId:string}) {
@@ -29,11 +30,11 @@ export async function deleteHistory(backend:TeachingBackend,c:{type:'teaching.de
   const directory=await realpath(join(backend.dataRoot,'pi','sessions')).catch(e=>{if(e.code==='ENOENT')return resolve(join(backend.dataRoot,'pi','sessions'));throw e;});
   if(!inside(canonicalRoot,directory))throw new ApplicationError('FORBIDDEN','会话目录实际目标不在应用数据范围内。');
   const files:string[]=[];
-  for(const r of records){if(!r.reference)continue;const p=resolve(r.reference.file);if(dirname(p)!==resolve(join(backend.dataRoot,'pi','sessions')))throw new ApplicationError('FORBIDDEN','拒绝清理应用目录外文件。');
+  for(const r of records){if(!r.reference)continue;const p=resolveSessionReference(backend.dataRoot,r.reference).path;if(dirname(p)!==resolve(join(backend.dataRoot,'pi','sessions')))throw new ApplicationError('FORBIDDEN','拒绝清理应用目录外文件。');
     const meta=await lstat(p).catch(e=>{if(e.code==='ENOENT')return undefined;throw e;});if(!meta)continue;
     if(!meta.isFile()||meta.isSymbolicLink()||dirname(await realpath(p))!==directory)throw new ApplicationError('FORBIDDEN','拒绝清理链接或非应用文件。');
     const header=JSON.parse((await readFile(p,'utf8')).split('\n')[0]);if(header.id!==r.reference.sessionId)throw new ApplicationError('FORBIDDEN','会话文件身份不符。');
-    if(store.sessions().some(s=>!records.some(r=>r.view.id===s.view.id)&&(s.reference?.sessionId===r.reference!.sessionId||s.reference?.file.toLowerCase()===p.toLowerCase())))throw new ApplicationError('FORBIDDEN','文件被其他会话关联。');files.push(p);
+    if(store.sessions().some(s=>!records.some(r=>r.view.id===s.view.id)&&(s.reference?.sessionId===r.reference!.sessionId||(s.reference&&resolveSessionReference(backend.dataRoot,s.reference).path.toLowerCase()===p.toLowerCase()))))throw new ApplicationError('FORBIDDEN','文件被其他会话关联。');files.push(p);
   }
   if(c.type==='session.delete'&&reportPending())throw new ApplicationError('CONFLICT','报告仍在审查中，请完成审查后再删除对话。');
   if(store.object('deleted',key))return {deleted:true};

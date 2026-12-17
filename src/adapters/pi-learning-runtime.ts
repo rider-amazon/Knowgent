@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import {resolveSessionReference} from './session-paths.ts';
 import { mkdir } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { createAgentSession, createExtensionRuntime, ModelRuntime, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
@@ -45,8 +45,8 @@ export class PiLearningRuntime implements SessionRuntime {
     this.root = resolve(root); this.references = references; this.selection = selection;
   }
   private openReference(reference: RuntimeReference): SessionManager {
-    if (dirname(resolve(reference.file)) !== join(this.root, 'sessions')) throw new Error('Session path outside application storage');
-    const manager = SessionManager.open(reference.file, join(this.root, 'sessions'), this.root);
+    const {path}=resolveSessionReference(dirname(this.root),reference,false,this.root);
+    const manager = SessionManager.open(path, join(this.root, 'sessions'), this.root);
     if (manager.getSessionId() !== reference.sessionId) throw new Error('Session identity mismatch');
     return manager;
   }
@@ -58,12 +58,12 @@ export class PiLearningRuntime implements SessionRuntime {
     await mkdir(join(this.root, 'sessions'), { recursive: true });
     if (options.cloneFrom && (spec.role !== 'side' || options.reference)) throw new Error('Invalid clone operation');
     const reference = options.reference;
+    const location=reference?resolveSessionReference(dirname(this.root),reference,options.allowEmpty===true,this.root):undefined;
     if (spec.role === 'side' && !options.cloneFrom && !reference) throw new Error('Side session requires its persisted snapshot');
-    if (reference && !existsSync(reference.file) && !options.allowEmpty) throw new Error('Persisted transcript is missing');
     const source = options.cloneFrom ? this.sessions.get(options.cloneFrom) : undefined;
     if (options.cloneFrom && (!source || source.spec.role === 'side')) throw new Error('Missing formal source for clone');
     const manager = source ? await cloneSessionSnapshot(source.session.sessionManager, this.root)
-      : reference && existsSync(reference.file) ? this.openReference(reference)
+      : reference && location?.exists ? this.openReference(reference)
       : SessionManager.create(this.root, join(this.root, 'sessions'), reference ? { id: reference.sessionId } : undefined);
     // Fence raw JSONL writes as well as application writes if a cancelled
     // provider ignores its signal and returns after deletion.
@@ -146,7 +146,7 @@ export class PiLearningRuntime implements SessionRuntime {
   }
   async readOriginal(id: string, entryId: string): Promise<OriginalMessage | undefined> {
     const reference = this.references(id);
-    const manager = this.sessions.get(id)?.session.sessionManager ?? (reference && existsSync(reference.file) ? this.openReference(reference) : undefined);
+    const manager = this.sessions.get(id)?.session.sessionManager ?? (reference ? this.openReference(reference) : undefined);
     const entry = manager?.getEntry(entryId);
     if (!entry || entry.type !== 'message') return undefined;
     if (entry.message.role !== 'user' && entry.message.role !== 'assistant') return { role: 'other', text: '' };
