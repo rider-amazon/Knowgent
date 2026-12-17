@@ -52,7 +52,10 @@ export class ReportCoordinator implements LearningCoordinator {
   }
   private async verifyEvidence(teacherId: string, payload: ReportPayload): Promise<Array<{ entryId: string; text: string }>> {
     const messages = new Map<string, string>();
-    for (const criterion of [...payload.criteria,...(payload.learningProcess??[]).map(p=>({outcome:"not_tested",evidence:p.evidence}))]) {
+    for (const criterion of [...payload.criteria,...(payload.learningProcess??[]).map(p=>({outcome:"not_tested",evidence:p.evidence})),
+      ...(payload.conceptAssessments ?? []), ...(payload.causalTriples ?? []).flatMap(t => [
+        { outcome: 'observed', evidence: t.beforeEvidence }, { outcome: 'observed', evidence: t.afterVerifiedEvidence },
+      ])]) {
       if (criterion.outcome !== 'not_tested' && criterion.evidence.length === 0) throw new Error('Observation requires user evidence');
       for (const ref of criterion.evidence) {
         const original = await this.readOriginal(teacherId, ref.entryId);

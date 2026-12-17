@@ -1,4 +1,5 @@
 import { Type, type Static } from 'typebox';
+import { ConceptDefinitionSchema, ConceptRelationSchema } from './concepts.ts';
 import type { NodeStateView, RouteView } from './types.ts';
 
 const text = Type.String({ minLength: 1, maxLength: 4000, pattern: '\\S' });
@@ -10,8 +11,11 @@ export const LearningRequestSchema = Type.Object({
 export type LearningRequest = Static<typeof LearningRequestSchema>;
 export const DraftSchema = Type.Object({
   title: text, goal: text, depth: text,
+  concepts: Type.Optional(Type.Array(ConceptDefinitionSchema)),
+  conceptRelations: Type.Optional(Type.Array(ConceptRelationSchema)),
   nodes: Type.Array(Type.Object({
     key, title: text, goal: text,
+    conceptIds: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 200 }), { minItems: 1, maxItems: 5, uniqueItems: true })),
     criteria: Type.Array(text, { minItems: 1, maxItems: 10, uniqueItems: true }),
     dependencies: Type.Optional(Type.Array(key, { maxItems: 20, uniqueItems: true })),
     referenceQuotes: Type.Optional(Type.Array(text, { maxItems: 3, uniqueItems: true })),

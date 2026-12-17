@@ -4,6 +4,39 @@ import type { TeachingReport } from '../domain/reports.ts';
 import type { CourseView, RouteView, NodeStateView } from '../domain/types.ts';
 import { passed } from '../domain/planning.ts';
 import { ApplicationError } from './errors.ts';
+import { projectKnownSet, type ConceptDefinition, type ConceptRelationType, type KnownSetEntry } from '../domain/concepts.ts';
+
+export interface ConceptProjection {
+  currentConcepts: ConceptDefinition[];
+  knownAnchors: Array<{ conceptId: string; name: string; status: KnownSetEntry['status']; relation: ConceptRelationType | 'shared'; sourceNodeId: string; note?: string; priorCausalTriple?: KnownSetEntry['priorCausalTriple'] }>;
+  futureBoundary: Array<{ conceptId: string; name: string; nodeId: string; status: 'unseen' }>;
+}
+
+export function localConceptProjection(route: RouteView, states: NodeStateView[], reports: TeachingReport[], index: number): ConceptProjection {
+  const definitions = route.concepts ?? [];
+  const currentIds = new Set(route.nodes[index].conceptIds ?? []);
+  const previous = route.nodes.slice(0, index);
+  reports = reports.filter(report => report.status === 'merged' && report.courseId === route.courseId && previous.some(node => node.id === report.nodeId));
+  const encountered = new Set([...previous.flatMap(node => node.conceptIds ?? []), ...currentIds]);
+  const known = projectKnownSet(route, states, reports);
+  const knownAnchors: ConceptProjection['knownAnchors'] = [];
+  for (const concept of definitions) {
+    const source = previous.findLast(node => node.conceptIds?.includes(concept.id));
+    if (!source) continue;
+    const relations = (route.conceptRelations ?? []).filter(r => (r.from === concept.id && currentIds.has(r.to)) || (r.to === concept.id && currentIds.has(r.from)));
+    const types: ConceptProjection['knownAnchors'][number]['relation'][] = currentIds.has(concept.id) ? ['shared'] : [...new Set(relations.map(r => r.type))];
+    const entry = known.find(item => item.conceptId === concept.id)!;
+    const assessment = reports.slice().sort((a,b) => Date.parse(a.createdAt)-Date.parse(b.createdAt)).flatMap(r => r.payload.conceptAssessments ?? []).findLast(a => a.conceptId === concept.id && a.outcome !== 'not_tested');
+    for (const relation of types) knownAnchors.push({ conceptId: concept.id, name: concept.name, status: entry.status, relation, sourceNodeId: entry.evidenceRefs.at(-1)?.nodeId ?? source.id,
+      ...(assessment ? { note: assessment.note } : {}), ...(entry.priorCausalTriple ? { priorCausalTriple: entry.priorCausalTriple } : {}) });
+  }
+  const futureBoundary: ConceptProjection['futureBoundary'] = [];
+  for (const node of route.nodes.slice(index + 1)) for (const id of node.conceptIds ?? []) {
+    const definition = definitions.find(c => c.id === id);
+    if (!encountered.has(id) && definition) { futureBoundary.push({ conceptId: id, name: definition.name, nodeId: node.id, status: 'unseen' }); encountered.add(id); }
+  }
+  return structuredClone({ currentConcepts: definitions.filter(c => currentIds.has(c.id)), knownAnchors, futureBoundary });
+}
 
 export function prepareTeacher(course:CourseView,route:RouteView|undefined,states:NodeStateView[],reports:TeachingReport[],nodeId:string,basis='',reader?:CourseReader){
   if(!route||route.status!=='frozen')throw new ApplicationError('ROUTE_NOT_FROZEN','请先确认路线。');
@@ -14,7 +47,8 @@ export function prepareTeacher(course:CourseView,route:RouteView|undefined,state
     return old?[{report,criteria:old.criteria,warning:old.goal!==node.goal||JSON.stringify(old.criteria)!==JSON.stringify(node.criteria)?'报告依据的目标或标准与当前节点不同，仅作历史参考。':report.routeVersion!==route.version?'来自旧路线版本；不会覆盖当前学习状态。':''}]:[];
   })}));
   if(predecessors.some(p=>!passed(p.state)))throw new ApplicationError('PREREQUISITE_NOT_MET','前序节点尚未通过或明确跳过。');
-  const value={courseId:course.id,routeVersion:route.version,course:{goal:course.goal,basis,depth:course.depth},node:route.nodes[index],state:states.find(s=>s.nodeId===nodeId),predecessors};
+  const value={courseId:course.id,routeVersion:route.version,course:{goal:course.goal,basis,depth:course.depth},node:route.nodes[index],state:states.find(s=>s.nodeId===nodeId),predecessors,
+    ...(route.concepts?.length ? { conceptBasis: { route: structuredClone(route), states: structuredClone(states), index } } : {})};
   return {...value,fingerprint:createHash('sha256').update(JSON.stringify(value)).digest('hex')};
 }
 export type TeacherPreparation=ReturnType<typeof prepareTeacher>;
@@ -31,6 +65,7 @@ export function selectTeacherContext(prepared:TeacherPreparation,selection?:Teac
   });
   if(selection&&Object.keys(selection.reports).some(id=>!prepared.predecessors.some(p=>p.node.id===id)))throw new ApplicationError('INVALID_INPUT','报告选择包含范围外节点。');
   return {
+    ...(prepared.conceptBasis ? { conceptProjection: localConceptProjection(prepared.conceptBasis.route, prepared.conceptBasis.states, selected.flatMap(({candidate}) => candidate ? [candidate.report] : []), prepared.conceptBasis.index) } : {}),
     previousLearning:selected.map(({p,candidate:c})=>({nodeId:p.node.id,title:p.node.title,goal:p.node.goal,criteria:p.node.criteria,currentState:p.state,
       completion:c?{reportId:c.report.id,routeVersion:c.report.routeVersion,criteria:c.criteria,activityCompleted:c.report.payload.activityCompleted,summary:c.report.payload.completionSummary??null,outcomes:c.report.payload.criteria.map(item=>({index:item.index,outcome:item.outcome})),warning:c.warning}:null})),
     learningHistory:selected.flatMap(({p,candidate:c})=>c?[{nodeId:p.node.id,title:p.node.title,criteria:[...c.criteria],report:structuredClone(c.report)}]:[]),

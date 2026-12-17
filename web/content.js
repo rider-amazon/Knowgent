@@ -37,6 +37,22 @@ function token(t){
     default:return t.text??t.raw??'';
   }
 }
+export function stripEval(text='',streaming=false){
+  if(streaming&&text&&'<eval>'.startsWith(text))return '';
+  if(!text.startsWith('<eval>'))return text;
+  const close=text.indexOf('</eval>'),newline=text.indexOf('\n');
+  return close>=0&&(newline<0||close<newline)?text.slice(close+7).replace(/^\r?\n/,''):newline<0?'':text.slice(newline+1);
+}
+const conceptStatus={unseen:'未学',solid:'稳固',fragile:'脆弱',regressed:'回退',skipped:'跳过'};
+export function conceptBadges(ids,knownSet=[],definitions=[]){
+  const pills=(ids??[]).flatMap(id=>{
+    const item=knownSet.find(c=>c.conceptId===id),definition=definitions.find(c=>c.id===id);
+    if(!item&&!definition)return [];
+    const status=Object.hasOwn(conceptStatus,item?.status)?item.status:'unseen';
+    return [el('span',{class:'concept-pill concept-'+status,title:item?.scopeNote??definition?.scopeNote??''},el('span',{},item?.name??definition.name),el('span',{class:'concept-status'},conceptStatus[status]))];
+  });
+  return pills.length?el('div',{class:'concept-strip','aria-label':'本节核心概念'},pills):null;
+}
 export function markdown(text){
   const result=el('div',{class:'markdown'});try{for(const t of marked.lexer(text??''))result.append(...[token(t)].flat(Infinity));}catch{result.textContent=text??'';}return result;
 }

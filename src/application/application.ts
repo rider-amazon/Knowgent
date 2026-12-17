@@ -217,7 +217,7 @@ export class TeachingApplication implements ApplicationApi {
       const state = node ? this.courses.states(course.id).find((item) => item.nodeId === node.id) : undefined;
       const record: StoredSession = { view: session, ...(handoff?{learningHistory:handoff.learningHistory}:{}), ...(state ? { stateRevision: state.revision } : {}), spec: {
         role: session.role, course: { goal: course.goal, depth: course.depth, basis },
-        ...(handoff?{previousLearning:handoff.previousLearning}:{}),
+        ...(handoff?{previousLearning:handoff.previousLearning,...(handoff.conceptProjection?{conceptProjection:handoff.conceptProjection}:{})}:{}),
         fixture: course.fixture,
         ...(node ? { node: { title: node.title, goal: node.goal, criteria: [...node.criteria], ...(node.referenceQuotes?.length ? { referenceQuotes: [...node.referenceQuotes] } : {}) } } : {}),
         ...(state && this.learning ? { learningState: { progress: state.progress === '未开始' ? '学习中' : state.progress, mastery: state.mastery }, relatedEvidence: [] } : {}),

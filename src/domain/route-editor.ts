@@ -1,4 +1,5 @@
 import { Type, type Static } from 'typebox';
+import { ConceptDefinitionSchema, ConceptRelationSchema, validateConcepts } from './concepts.ts';
 import { Check } from 'typebox/value';
 import type { NodeDefinition } from './types.ts';
 import { ApplicationError } from '../application/errors.ts';
@@ -6,7 +7,10 @@ import { ApplicationError } from '../application/errors.ts';
 const short = Type.String({ maxLength: 4000 });
 export const CanvasSchema = Type.Object({
   title: short, goal: short, depth: short,
+  concepts: Type.Optional(Type.Array(ConceptDefinitionSchema)),
+  conceptRelations: Type.Optional(Type.Array(ConceptRelationSchema)),
   nodes: Type.Array(Type.Object({ id: Type.String({ minLength: 1, maxLength: 200 }), title: short, goal: short,
+    conceptIds: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 200 }), { minItems: 1, maxItems: 5, uniqueItems: true })),
     criteria: Type.Array(short, { maxItems: 10 }), referenceQuotes: Type.Optional(Type.Array(short, { maxItems: 3 })) }, { additionalProperties: false }), { maxItems: 30 }),
   edges: Type.Array(Type.Object({ from: Type.String(), to: Type.String() }, { additionalProperties: false }), { maxItems: 60 }),
 }, { additionalProperties: false });
@@ -14,6 +18,7 @@ export type Canvas = Static<typeof CanvasSchema>;
 export function orderedNodes(value: unknown, materials = ''): NodeDefinition[] {
   if (!Check(CanvasSchema, value)) throw new ApplicationError('INVALID_ROUTE', '路线编辑数据格式不正确。');
   const { nodes, edges } = value;
+  validateConcepts(value.concepts, value.conceptRelations, nodes.flatMap(node => node.conceptIds ?? []));
   const fail = () => { throw new ApplicationError('INVALID_ROUTE', '确认需要完整的单链、唯一节点及非空目标与标准，引用必须来自已提供的材料。'); };
   if (!value.title.trim() || !value.goal.trim() || !value.depth.trim() || !nodes.length || edges.length !== nodes.length-1) fail();
   const byId = new Map(nodes.map(n => [n.id,n]));

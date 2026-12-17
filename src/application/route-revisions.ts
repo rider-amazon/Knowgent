@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Check } from 'typebox/value';
 import { CanvasSchema, orderedNodes, type Canvas } from '../domain/route-editor.ts';
+import { validateConcepts } from '../domain/concepts.ts';
 import type { RouteView } from '../domain/types.ts';
 import { passed, progressOf } from '../domain/planning.ts';
 import type { SqliteLearningStore } from '../adapters/sqlite-learning-store.ts';
@@ -13,11 +14,15 @@ export class RouteRevisions {
   canvas(courseId: string): Canvas {
     const r=this.store.route(courseId); const c=this.store.course(courseId);
     if (!c) throw new ApplicationError('NOT_FOUND','教学不存在。');
-    return { title:r?.title ?? c.title, goal:r?.goal ?? c.goal, depth:r?.depth ?? c.depth, nodes:(r?.nodes ?? []).map(({id,title,goal,criteria,referenceQuotes})=>({id,title,goal,criteria,...(referenceQuotes?{referenceQuotes}:{})})), edges:(r?.nodes ?? []).flatMap(n=>(n.dependencies??[]).map(from=>({from,to:n.id}))) };
+    return { title:r?.title ?? c.title, goal:r?.goal ?? c.goal, depth:r?.depth ?? c.depth, ...(r?.concepts ? { concepts: structuredClone(r.concepts) } : {}), ...(r?.conceptRelations ? { conceptRelations: structuredClone(r.conceptRelations) } : {}), nodes:(r?.nodes ?? []).map(({id,title,goal,criteria,referenceQuotes,conceptIds})=>({id,title,goal,criteria,...(conceptIds?{conceptIds:[...conceptIds]}:{}),...(referenceQuotes?{referenceQuotes}:{})})), edges:(r?.nodes ?? []).flatMap(n=>(n.dependencies??[]).map(from=>({from,to:n.id}))) };
   }
   get(courseId: string, target: 'draft'|'proposal'): Editor | undefined { return this.store.object('editor',`${courseId}:${target}`); }
   save(courseId: string, target: 'draft'|'proposal', revision: number, value: unknown): Editor {
     if (!Check(CanvasSchema,value)) throw new ApplicationError('INVALID_INPUT','编辑稿格式错误。');
+    const nodeConceptIds = value.nodes.flatMap(node => node.conceptIds ?? []);
+    if (value.concepts?.length || value.conceptRelations?.length || nodeConceptIds.length) {
+      validateConcepts(value.concepts ?? [], value.conceptRelations ?? [], nodeConceptIds);
+    }
     if (!this.store.course(courseId)) throw new ApplicationError('NOT_FOUND','教学不存在。');
     return this.store.transaction(()=>{
       const old=this.get(courseId,target);
@@ -61,7 +66,7 @@ export class RouteRevisions {
         return before && state && state.progress!=='未开始' && (before.goal!==n.goal || JSON.stringify(before.criteria)!==JSON.stringify(n.criteria));
       });
       if(affected.some(n=>!['keep','revalidate'].includes(choices[n.id]))) throw new ApplicationError('INVALID_INPUT','需逐项选择保留状态或重新验证。');
-      const route:RouteView={courseId,version:old?.status==='frozen'?baseVersion+1:1,revision:(old?.revision??0)+1,status:'frozen',nodes,title:canvas.title,goal:canvas.goal,depth:canvas.depth,confirmedAt:new Date().toISOString()};
+      const route:RouteView={courseId,version:old?.status==='frozen'?baseVersion+1:1,revision:(old?.revision??0)+1,status:'frozen',nodes,...(canvas.concepts?{concepts:structuredClone(canvas.concepts)}:{}),...(canvas.conceptRelations?{conceptRelations:structuredClone(canvas.conceptRelations)}:{}),title:canvas.title,goal:canvas.goal,depth:canvas.depth,confirmedAt:new Date().toISOString()};
       for(const [i,n] of nodes.entries()) {
         const before=states.find(s=>s.nodeId===n.id);
         const advanced=before ? passed(before) || i<currentIndex : i<currentIndex;

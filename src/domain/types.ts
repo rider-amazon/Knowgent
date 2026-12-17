@@ -1,3 +1,5 @@
+import type { ConceptDefinition, ConceptRelation } from './concepts.ts';
+
 export interface NodeDefinition {
   id: string;
   title: string;
@@ -6,6 +8,7 @@ export interface NodeDefinition {
   key?: string;
   dependencies?: string[];
   referenceQuotes?: string[];
+  conceptIds?: string[];
 }
 
 export interface CourseView {
@@ -22,6 +25,8 @@ export interface RouteView {
   version: number;
   status: 'draft' | 'frozen';
   nodes: NodeDefinition[];
+  concepts?: ConceptDefinition[];
+  conceptRelations?: ConceptRelation[];
   revision?: number;
   goal?: string;
   depth?: string;

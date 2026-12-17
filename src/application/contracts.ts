@@ -131,6 +131,7 @@ export interface CourseReader {
   states(courseId: string): NodeStateView[];
 }
 export interface RuntimeSessionSpec {
+  conceptProjection?: import('./teacher-context.ts').ConceptProjection;
   role: 'main' | 'teacher' | 'side';
   sourceRole?: 'main' | 'teacher';
   course: Pick<CourseView, 'goal' | 'depth'> & {basis?:string};

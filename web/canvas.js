@@ -1,11 +1,12 @@
+import { conceptBadges } from './content.js';
 import { query,command } from './api.js';
 import { el,icon,ib,btn,badge,field,modal,notice,act } from './dom.js';
 
 const svgNS='http://www.w3.org/2000/svg';
 function svg(tag,attrs={}){const n=document.createElementNS(svgNS,tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);return n;}
 const clamp=(n,min,max)=>Math.max(min,Math.min(max,n));
-const clean=n=>({id:n.id,title:n.title,goal:n.goal,criteria:[...n.criteria],...(n.referenceQuotes?.length?{referenceQuotes:n.referenceQuotes}:{})});
-export function fromRoute(route){return {title:route.title??'',goal:route.goal??'',depth:route.depth??'',nodes:route.nodes.map(clean),edges:route.nodes.flatMap((n,i)=>(n.dependencies??(i?[route.nodes[i-1].id]:[])).map(from=>({from,to:n.id})))};}
+const clean=n=>({id:n.id,title:n.title,goal:n.goal,criteria:[...n.criteria],...(n.conceptIds?{conceptIds:[...n.conceptIds]}:{}),...(n.referenceQuotes?.length?{referenceQuotes:n.referenceQuotes}:{})});
+export function fromRoute(route){return {title:route.title??'',goal:route.goal??'',depth:route.depth??'',...(route.concepts?{concepts:structuredClone(route.concepts)}:{}),...(route.conceptRelations?{conceptRelations:structuredClone(route.conceptRelations)}:{}),nodes:route.nodes.map(clean),edges:route.nodes.flatMap((n,i)=>(n.dependencies??(i?[route.nodes[i-1].id]:[])).map(from=>({from,to:n.id})))};}
 function numberNodes(canvas){const ids=new Set(canvas.nodes.map(n=>n.id)),next=new Map(),previous=new Set();for(const e of canvas.edges){if(!ids.has(e.from)||!ids.has(e.to)||next.has(e.from)||previous.has(e.to))return new Map();next.set(e.from,e.to);previous.add(e.to);}const starts=canvas.nodes.filter(n=>!previous.has(n.id));if(starts.length!==1)return new Map();const result=new Map();let id=starts[0].id;while(id&&!result.has(id)){result.set(id,result.size+1);id=next.get(id);}return result.size===ids.size&&!id?result:new Map();}
 function removeNode(data,id){const incoming=data.edges.filter(e=>e.to===id),outgoing=data.edges.filter(e=>e.from===id);data.nodes=data.nodes.filter(n=>n.id!==id);data.edges=data.edges.filter(e=>e.from!==id&&e.to!==id);if(incoming.length===1&&outgoing.length===1&&incoming[0].from!==outgoing[0].to)data.edges.push({from:incoming[0].from,to:outgoing[0].to});}
 const targets={formal:'正式路线',draft:'路线草案',proposal:'修订提案','legacy-draft':'路线草案'};
@@ -24,7 +25,7 @@ export async function openProposalDecision(courseId,revision,open,refresh){
 }
 
 export function routeView(container,tab,ctx){
-  let disposed=false,formal,editor,data,states=[],sessions=[],progress,editing=false,selected=null,linkFrom=null,pinned=null,editingNode=null;
+  let disposed=false,formal,editor,data,knownSet=[],states=[],sessions=[],progress,editing=false,selected=null,linkFrom=null,pinned=null,editingNode=null;
   let transform={x:50,y:65,z:1},positions=Object.create(null),layoutRevision=0,allLayouts={},layoutTimer,layoutSaving=Promise.resolve(),writeChain=Promise.resolve(),localHistory=[],cursor=0;
   const {courseId,target}=tab,editableTarget=target==='proposal'?'proposal':'draft';
   const header=el('header',{class:'content-head'}),stage=el('div',{class:'graph-stage',tabindex:0,'aria-label':'路线画布'}),surface=el('div',{class:'graph-surface'}),edgeLayer=svg('svg',{class:'graph-edges','aria-hidden':'true'}),nodeLayer=el('div',{class:'graph-nodes'}),footer=el('div',{class:'graph-footer'}),status=el('span',{class:'save-state',role:'status'},'读取路线…');
@@ -104,6 +105,7 @@ export function routeView(container,tab,ctx){
       content.append(field('名称',title),field('目标',goal),field('通过标准（每行一项）',criteria),save);
     }else{
       content.append(el('h3',{},node.title),el('h4',{},'目标'),el('p',{},node.goal),el('h4',{},'通过标准'),node.criteria.length?el('ol',{},node.criteria.map(c=>el('li',{},c))):el('p',{class:'muted'},'尚未填写通过标准'));
+      const concepts=conceptBadges(node.conceptIds,knownSet,data.concepts);if(concepts)content.append(concepts);
       if(node.referenceQuotes?.length)content.append(el('h4',{},'材料原文引用'),...node.referenceQuotes.map(q=>el('blockquote',{},q)));
     }
     details.replaceChildren(el('header',{class:'node-detail-head'},el('h2',{},'节点详情'),controls),content);
@@ -162,7 +164,7 @@ export function routeView(container,tab,ctx){
   stage.onkeydown=e=>{if(e.target.closest('input,textarea,select'))return;if(e.key==='Escape'){pinned=null;linkFrom=null;draw();}if(editing&&e.key==='Delete'){e.preventDefault();removeSelected();}if(editing&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'){e.preventDefault();void act(undo)(e.shiftKey?1:-1);}};
   async function load(preserveLayout=false){
     const settled=await Promise.allSettled([query({type:'route.get',courseId}),query({type:'editor.get',courseId,target:editableTarget}),query({type:'state.list',courseId}),query({type:'session.list',courseId}),query({type:'progress.get',courseId}),query({type:'layout.get',courseId})]);if(disposed)return;
-    const [r,e,s,ss,p,l]=settled.map(x=>x.value);formal=r?.route;editor=e;states=s?.states??[];sessions=ss?.sessions??[];progress=p?.progress;
+    const [r,e,s,ss,p,l]=settled.map(x=>x.value);formal=r?.route;knownSet=r?.knownSet??[];editor=e;states=s?.states??[];sessions=ss?.sessions??[];progress=p?.progress;
     if(!preserveLayout&&l){layoutRevision=l.revision;allLayouts=l.value;const saved=allLayouts[layoutKey];if(saved){positions=Object.assign(Object.create(null),saved.positions);if(Number.isFinite(saved.transform?.z))transform={x:saved.transform.x,y:saved.transform.y,z:clamp(saved.transform.z,.35,2.2)};}}
     if(target==='formal'||target==='legacy-draft')data=formal?fromRoute(formal):null;else data=editor?structuredClone(editor.history[editor.cursor]):null;
     if(!data){header.replaceChildren(el('h2',{},targets[target]));stage.replaceChildren(el('div',{class:'graph-empty'},icon('graph',35),el('h3',{},'还没有这份路线'),el('p',{},'在主教学对话中澄清目标，由主教学生成草案。')));return;}

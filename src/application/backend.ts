@@ -1,3 +1,4 @@
+import { projectKnownSet } from '../domain/concepts.ts';
 import { randomUUID, createHash } from 'node:crypto';
 import { realpath, readFile, stat, readdir } from 'node:fs/promises';
 import { join, extname, dirname, isAbsolute } from 'node:path';
@@ -168,6 +169,23 @@ export class TeachingBackend {
         case 'workspace.browse':{const path=c.path;if(!path||!isAbsolute(path))throw new ApplicationError('INVALID_INPUT','请输入绝对文件夹路径。');const current=await realpath(path);await this.files.assertPublic(current);const entries=await readdir(current,{withFileTypes:true});data={path:current,parent:dirname(current)===current?null:dirname(current),directories:entries.filter(entry=>entry.isDirectory()&&!entry.name.startsWith('.')).map(entry=>entry.name).sort((a,b)=>a.localeCompare(b,'zh-CN')).slice(0,500).map(name=>({name,path:join(current,name)}))};break;}
         case 'backend.state':data={instanceId:this.instanceId,sequence:this.sequence,gap:(c.after??0)<(this.events[0]?.sequence??1)-1,events:this.events.filter(e=>e.sequence>(c.after??0)),tasks:this.scheduler.list()};break;
         case 'teacher.prepare':{const course=this.course(c.courseId),route=this.store.route(c.courseId),states=this.store.states(c.courseId);const nodeId=c.nodeId??progressOf(c.courseId,route,states).currentNodeId;if(!nodeId)throw new ApplicationError('CONFLICT','没有待进入节点。');data=prepareTeacher(course,route,states,this.store.reports(c.courseId),nodeId,this.store.planning(c.courseId)?.input.basis??'',this.store);break;}
+        case 'route.get': case 'conversation.get': {
+          const result = this.core.query(c);
+          if (!result.ok) return result;
+          const record = c.type === 'conversation.get' ? this.session(c.sessionId) : undefined;
+          const courseId = c.type === 'route.get' ? c.courseId : record!.view.courseId;
+          const route = record ? this.store.routeAtVersion(courseId, record.view.routeVersion) ?? this.store.route(courseId) : this.store.route(courseId);
+          const knownSet = route?.concepts?.length ? projectKnownSet(route, this.store.states(courseId), this.store.reports(courseId)).map(entry => {
+            const definition = route.concepts!.find(concept => concept.id === entry.conceptId)!;
+            return { conceptId: entry.conceptId, name: definition.name, scopeNote: definition.scopeNote, status: entry.status, evidenceRefs: entry.evidenceRefs };
+          }) : undefined;
+          const nodeConcepts = record?.view.role === 'teacher'
+            ? (record.spec.node?.conceptIds?.length ? record.spec.node.conceptIds : route?.nodes.find(n => n.id === record.view.nodeId)?.conceptIds)
+            : undefined;
+          return { ...result, data: { ...result.data, ...(knownSet ? { knownSet } : {}),
+            ...(nodeConcepts?.length ? { conceptIds: nodeConcepts } : {}),
+            ...(record?.view.role === 'teacher' && record.spec.conceptProjection ? { conceptProjection: record.spec.conceptProjection } : {}) } };
+        }
         case 'editor.get':data=this.revisions.get(c.courseId,c.target)??null;break;
         case 'layout.get':data=this.store.object('layout',c.courseId)??null;break;
         case 'route.diff':{const proposal=this.revisions.get(c.courseId,'proposal'),formal=this.store.route(c.courseId),canvas=proposal?.history[proposal.cursor];const before=formal?.nodes??[],after=canvas?.nodes??[];data={formal,proposal:canvas,status:proposal?.status,revision:proposal?.revision,added:after.filter(n=>!before.some(b=>b.id===n.id)),removed:before.filter(n=>!after.some(a=>a.id===n.id)),changed:after.filter(n=>{const b=before.find(b=>b.id===n.id);return b&&(b.title!==n.title||b.goal!==n.goal||JSON.stringify(b.criteria)!==JSON.stringify(n.criteria));}),orderChanged:JSON.stringify(before.map(n=>n.id))!==JSON.stringify(after.map(n=>n.id))};break;}

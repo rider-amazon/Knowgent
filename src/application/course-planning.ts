@@ -1,3 +1,4 @@
+import { validateConcepts } from '../domain/concepts.ts';
 import { randomUUID } from 'node:crypto';
 import { Check } from 'typebox/value';
 import { DraftSchema, progressOf } from '../domain/planning.ts';
@@ -53,6 +54,7 @@ export class CoursePlanning implements PlanningCoordinator {
   }
   private draft(id: string, proposal: unknown, previous?: RouteView): RouteView {
     if (!Check(DraftSchema, proposal)) throw new ApplicationError('INVALID_ROUTE', '模型或编辑结果不符合路线结构，未保存。');
+    validateConcepts(proposal.concepts, proposal.conceptRelations, proposal.nodes.flatMap(node => node.conceptIds ?? []));
     const seen = new Set<string>(); const ids = new Map<string, string>();
     const materials = this.get(id).input.materials ?? '';
     for (const node of proposal.nodes) {
@@ -63,8 +65,10 @@ export class CoursePlanning implements PlanningCoordinator {
       seen.add(node.key); ids.set(node.key, previous?.nodes.find((item) => item.key === node.key)?.id ?? randomUUID());
     }
     return { courseId: id, version: 1, status: 'draft', revision: (previous?.revision ?? 0) + 1,
+      ...(proposal.concepts ? { concepts: structuredClone(proposal.concepts) } : {}),
+      ...(proposal.conceptRelations ? { conceptRelations: structuredClone(proposal.conceptRelations) } : {}),
       goal: proposal.goal, depth: proposal.depth, title: proposal.title,
-      nodes: proposal.nodes.map((node) => ({ id: ids.get(node.key)!, key: node.key, title: node.title, goal: node.goal, criteria: [...node.criteria], dependencies: (node.dependencies ?? []).map((dependency) => ids.get(dependency)!), ...(node.referenceQuotes?.length ? { referenceQuotes: [...node.referenceQuotes] } : {}) })),
+      nodes: proposal.nodes.map((node) => ({ id: ids.get(node.key)!, key: node.key, ...(node.conceptIds ? { conceptIds: [...node.conceptIds] } : {}), title: node.title, goal: node.goal, criteria: [...node.criteria], dependencies: (node.dependencies ?? []).map((dependency) => ids.get(dependency)!), ...(node.referenceQuotes?.length ? { referenceQuotes: [...node.referenceQuotes] } : {}) })),
     };
   }
   async generate(id: string, revision: number, planner:CoursePlanner=this.planner): Promise<RouteView> {

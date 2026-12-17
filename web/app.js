@@ -1,7 +1,7 @@
 import { syncBrandTheme } from './brand.js';
 import { query,command,setToken,consumeEvents,selectWorkspaceFolder } from './api.js';
 import { el,icon,ib,btn,badge,field,modal,confirmAction,notice,act,contextMenu } from './dom.js';
-import { markdown,bytes,pdfPreview } from './content.js';
+import { markdown,bytes,pdfPreview,stripEval,conceptBadges } from './content.js';
 import { routeView,openProposalDecision } from './canvas.js';
 
 const read=(key,fallback)=>{try{return JSON.parse(localStorage.getItem(key))??fallback;}catch{return fallback;}};
@@ -211,22 +211,27 @@ function conversation(s,side=false){
   const stop=ib('stop','停止当前回复并暂停队列',act(async()=>{await command({type:'run.stop',sessionId:s.id});await refreshTasks();}),{class:'icon-button stop-button'});
   compose.append(attachmentRow,input,el('div',{class:'compose-toolbar'},el('div',{class:'tool-row'},add,authorize),el('div',{class:'tool-row'},stop,submit)));
   compose.ondragover=e=>e.preventDefault();compose.ondrop=e=>{e.preventDefault();const path=e.dataTransfer.getData('application/x-teacher-file');if(path){try{const item=JSON.parse(path);if(item.courseId!==s.courseId)throw new Error('请使用当前教学的工作区文件。');addPath(item.path);}catch(error){notice(error.message,true);}}else if(e.dataTransfer.files.length){notice('浏览器不会暴露拖入文件的本机路径；请从工作区文件树拖入，或填写路径。',true);}};
-  const root=el('section',{class:'conversation','aria-label':side?'侧聊会话':'正式会话'},el('header',{class:'chat-head'},info,tools.childNodes.length?tools:null),transcript,el('div',{class:'compose-area'},queue,compose));
-  panes.set(s.id,{root,messages,transcript,queue,input,submit,stop,compose,reportAction});attachments();updateConversation(s.id,true);return root;
+  const conceptBar=el('div',{class:'chat-concepts',hidden:true});
+  const root=el('section',{class:'conversation','aria-label':side?'侧聊会话':'正式会话'},el('header',{class:'chat-head'},info,tools.childNodes.length?tools:null),conceptBar,transcript,el('div',{class:'compose-area'},queue,compose));
+  panes.set(s.id,{root,conceptBar,messages,transcript,queue,input,submit,stop,compose,reportAction});attachments();updateConversation(s.id,true);return root;
 }
 function rememberTask(task){if(!task?.id)return;const previous=tasks.get(task.id);if(!previous||task.revision>=previous.revision)tasks.set(task.id,task);}
 function updateConversation(id,scrollToEnd=false){
   const pane=panes.get(id),s=sessions.get(id);if(!pane||!s)return;
   if(s.role==='side'){const caption=pane.root.querySelector('.chat-heading-text p');if(caption)caption.textContent=`${courses.get(s.courseId)?.title??'教学'} · 来源：${s.sourceDeleted?`${s.sourceDisplayName??'来源会话'} · 已删除`:name(sessions.get(s.sourceSessionId))}`;}
   const history=histories.get(id),stored=history?.messages??[],partial=partials.get(id);
+  const definitions=history?.conceptProjection?.currentConcepts??[];
+  const ids=history?.conceptIds??definitions.map(c=>c.id);
+  const concepts=s.role==='teacher'?conceptBadges(ids,history?.knownSet,definitions):null;
+  pane.conceptBar.hidden=!concepts;pane.conceptBar.replaceChildren(...(concepts?[concepts]:[]));
   const atEnd=pane.transcript.scrollHeight-pane.transcript.scrollTop-pane.transcript.clientHeight<100;
   const rendered=[];
   const lastInherited=stored.findLastIndex(msg=>msg.inheritedFrom);
   for(const [index,msg] of stored.entries()){
-    rendered.push(el('article',{class:`message ${msg.role}`},el('div',{class:'message-label'},msg.role==='user'?'你':roleText[s.role],msg.incomplete?badge('未完成','warn'):null),markdown(msg.text)));
+    rendered.push(el('article',{class:`message ${msg.role}`},el('div',{class:'message-label'},msg.role==='user'?'你':roleText[s.role],msg.incomplete?badge('未完成','warn'):null),markdown(msg.role==='assistant'?stripEval(msg.text):msg.text)));
     if(s.role==='side'&&index===lastInherited)rendered.push(el('div',{class:'side-origin-divider',role:'separator','aria-label':'从此处创建侧聊'},el('span',{},'从此处创建侧聊')));
   }
-  if(partial&&!stored.some(m=>m.runId===partial.runId&&m.role==='assistant'))rendered.push(el('article',{class:'message assistant live'},el('div',{class:'message-label'},roleText[s.role],badge(partial.done?'同步中':'生成中','accent')),markdown(partial.text||'正在准备回复…')));
+  if(partial&&!stored.some(m=>m.runId===partial.runId&&m.role==='assistant'))rendered.push(el('article',{class:'message assistant live'},el('div',{class:'message-label'},roleText[s.role],badge(partial.done?'同步中':'生成中','accent')),markdown(stripEval(partial.text??'',!partial.done)||'正在准备回复…')));
   if(!rendered.length)rendered.push(el('div',{class:'conversation-empty'},icon(s.role==='main'?'logo':s.role==='side'?'branch':'file',27),el('h3',{},s.role==='main'?'你想学些什么？':s.role==='side'?'开始侧聊':'开始这个节点'),el('p',{class:'muted'},s.role==='main'?'告诉主教学你想学什么、已有基础，以及希望达到的程度。':s.role==='side'?'从来源会话的上下文继续讨论。':'提出问题或发送练习答案；完成后由你明确提交。')));
   pane.messages.replaceChildren(...rendered,...sessionCards(s));
   if(atEnd||scrollToEnd)requestAnimationFrame(()=>{pane.transcript.scrollTop=pane.transcript.scrollHeight;});
