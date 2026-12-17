@@ -1,6 +1,6 @@
 # 概念 Known Set 与 `<eval>` 教学控制规格（第一版 / 方案 1）
 
-日期：2026-12-17。状态：**待用户确认（设计基线，尚未合入主代码）**。
+日期：2026-12-17。状态：**已实现并通过 T1–T8 验收（分支 `feat/known-set-pedagogy`）**。
 
 ## 1. 目标与边界
 
@@ -183,3 +183,10 @@ interface PedagogyRuntimeState {
 | T6 | 状态机按概念隔离与 4 动作耗尽兜底 | 概念 A 的 `bannedActions` 不污染概念 B；`off_topic: true` 不污染禁用表；4 动作耗尽后自动清空并注入降维指令 |
 | T7 | `submit_report` 含伪造 `causalTriples` 引文 | 后端按原始消息校验拒绝保存 |
 | T8 | 真实模型定向验证（`deepseek-flash`） | 6 轮测试中负样本不误报回退、正样本精准识别 `regressed_solid`、换概念后禁用表清空、`off_topic` 不粘滞 |
+
+## 8. 验收结果记录
+
+- **离线检查与全量回归**：`npm run check` 0 报错；`npm test` **18 个文件 / 185 项测试全部通过**（含新增 `concepts.test.ts` 10 项、`pedagogy-control.test.ts` 19 项、`known-set-ui.test.ts` 3 项，原有回归零破坏）。
+- **T8 真模型定向复测**（`deepseek/deepseek-flash`，0 次额外 Observer API 调用，结果见 `experiments/known-set-eval/t8-summary.json`）：
+  - `<eval>` 解析 `6/6`，流式剥离 `100%` 干净零外泄；
+  - Turn 2 负样本防误报 `PASS`；Turn 3 失败动作拉黑切换 `PASS`；Turn 4 `regressed_solid + c_alias` 精准命中并复用 `trace_state` `PASS`；Turn 5 `off_topic: true` 零污染黑名单 `PASS`；概念间黑名单隔离 `PASS`。

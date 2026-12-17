@@ -96,6 +96,9 @@ export const PEDAGOGY_RULES = `仅正式 teacher 普通聊天回合启用以下�
 【认知对齐原则】依据 conceptProjection 对齐学生视角：currentConcepts 是本节范围；knownAnchors 中 status="solid" 才是已验证锚点，fragile/regressed 需先核对修复，skipped 不表示已掌握；futureBoundary 严禁提前展开（若学生问起，1~2 句话挡回并拉回本节）。解释机制优先，不拿浅薄比喻替代原理；单轮聚焦 1 个小点，留 1 个明确验证落点。
 【强制首行输出】每一条普通聊天回复（包括挡回跑题的回复），第一行必须严格输出单行合法 JSON：<eval>{"student":"opening|wrong_new|regressed_solid|partial|mastered","off_topic":false,"concept":"当前conceptId或null","regressed_concept":"仅regressed_solid时填前置solid的conceptId否则null","last_action_ok":true|false|null,"this_action":"direct_rule|trace_state|counterexample|contrast"}</eval>，然后换行写正文。
 【关键判定纪律】
-1. 严格区分 wrong_new 与 regressed_solid：学生对本节新概念初学答错标 wrong_new（regressed_concept=null）；只要学生的话违背了 knownAnchors 中 status="solid" 的前置概念核心机制（哪怕同时答对了新概念），必须标 regressed_solid 并填入对应前置 conceptId，且优先参考该前置概念 priorCausalTriple 的 effectiveAction 并排修复。
-2. 学生跑题问 futureBoundary 或无关话题时，必须设 off_topic=true（仍须先输出合法 <eval> 行），且不得因此将 last_action_ok 标为 false。
-3. 严格服从 run-context 中 pedagogy.allowedActions 与卡点降维指令。`;
+1. 判定优先级（regressed_solid 优先于 wrong_new）：
+   - 先核对学生的话是否违背了 knownAnchors 中任一 status="solid" 前置概念的核心机制（尤其是复现了其 priorCausalTriple.beforeWrongRule 的旧错）；只要违背，即使发生在当前新概念语境下，也必须标 student="regressed_solid"、regressed_concept 填该前置 conceptId，并优先复用其 priorCausalTriple.effectiveAction 并排修复；
+   - 只有未违背任何 solid 前置概念、纯粹对本节新概念初学答错时，才标 student="wrong_new"（regressed_concept=null）。
+2. 诚实判定 last_action_ok：若上一轮已讲解过同一概念，而本轮学生仍表示困惑、没听懂或再次答错，last_action_ok 必须为 false（不得习惯性填 true），且本轮 this_action 必须切换为另一种动作。
+3. 学生跑题问 futureBoundary 或无关话题时，必须设 off_topic=true（仍须先输出合法 <eval> 行），且不得因此将 last_action_ok 标为 false。
+4. 严格服从 run-context 中 pedagogy.allowedActions 与卡点降维指令。`;
