@@ -8,7 +8,7 @@ import { projectKnownSet, type ConceptDefinition, type ConceptRelationType, type
 
 export interface ConceptProjection {
   currentConcepts: ConceptDefinition[];
-  knownAnchors: Array<{ conceptId: string; name: string; status: KnownSetEntry['status']; relation: ConceptRelationType | 'shared'; sourceNodeId: string; note?: string; priorCausalTriple?: KnownSetEntry['priorCausalTriple'] }>;
+  knownAnchors: Array<{ conceptId: string; name: string; status: KnownSetEntry['status']; relation: ConceptRelationType | 'shared'; sourceNodeId: string; note?: string }>;
   futureBoundary: Array<{ conceptId: string; name: string; nodeId: string; status: 'unseen' }>;
 }
 
@@ -28,7 +28,7 @@ export function localConceptProjection(route: RouteView, states: NodeStateView[]
     const entry = known.find(item => item.conceptId === concept.id)!;
     const assessment = reports.slice().sort((a,b) => Date.parse(a.createdAt)-Date.parse(b.createdAt)).flatMap(r => r.payload.conceptAssessments ?? []).findLast(a => a.conceptId === concept.id && a.outcome !== 'not_tested');
     for (const relation of types) knownAnchors.push({ conceptId: concept.id, name: concept.name, status: entry.status, relation, sourceNodeId: entry.evidenceRefs.at(-1)?.nodeId ?? source.id,
-      ...(assessment ? { note: assessment.note } : {}), ...(entry.priorCausalTriple ? { priorCausalTriple: entry.priorCausalTriple } : {}) });
+      ...(assessment ? { note: assessment.note } : {}) });
   }
   const futureBoundary: ConceptProjection['futureBoundary'] = [];
   for (const node of route.nodes.slice(index + 1)) for (const id of node.conceptIds ?? []) {

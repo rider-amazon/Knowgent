@@ -37,12 +37,6 @@ function token(t){
     default:return t.text??t.raw??'';
   }
 }
-export function stripEval(text='',streaming=false){
-  if(streaming&&text&&'<eval>'.startsWith(text))return '';
-  if(!text.startsWith('<eval>'))return text;
-  const close=text.indexOf('</eval>'),newline=text.indexOf('\n');
-  return close>=0&&(newline<0||close<newline)?text.slice(close+7).replace(/^\r?\n/,''):newline<0?'':text.slice(newline+1);
-}
 const conceptStatus={unseen:'未学',solid:'稳固',fragile:'脆弱',regressed:'回退',skipped:'跳过'};
 export function conceptBadges(ids,knownSet=[],definitions=[]){
   const pills=(ids??[]).flatMap(id=>{

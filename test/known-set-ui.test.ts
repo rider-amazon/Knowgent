@@ -42,17 +42,11 @@ describe('轻量 Known Set 视图', () => {
     }
   });
 
-  it('历史及流式消息剥离控制块，普通消息原样保留', async () => {
+  it('概念标签保留中文状态，无概念时不渲染', async () => {
     const source = await readFile(new URL('../web/content.js', import.meta.url), 'utf8');
-    const { stripEval, conceptBadges } = runInNewContext(source.replace(/^import .*$/gm, '').replace(/export /g, '') + '\n;({stripEval,conceptBadges})', {
+    const { conceptBadges } = runInNewContext(source.replace(/^import .*$/gm, '').replace(/export /g, '') + '\n;({conceptBadges})', {
       el: (tag: string, attrs: object, ...children: unknown[]) => ({ tag, attrs, children }),
     });
-    for (const text of ['<eval>{"student":"partial"}</eval>\n正文', '<eval>坏 JSON</eval>\n正文', '<eval>缺闭合\n正文']) {
-      expect(stripEval(text)).toBe('正文');
-      for (let length = 1; length < text.indexOf('正文'); length++) expect(stripEval(text.slice(0, length), true)).toBe('');
-    }
-    expect(stripEval('普通正文')).toBe('普通正文');
-    expect(stripEval('<eval>缺闭合')).toBe('');
     expect(conceptBadges(undefined)).toBeNull();
     expect(JSON.stringify(conceptBadges(['alias'], [{ conceptId: 'alias', name: '别名', status: 'solid' }]))).toContain('稳固');
     expect(JSON.stringify(conceptBadges(['alias'], [], [{ id: 'alias', name: '别名' }]))).toContain('未学');

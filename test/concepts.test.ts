@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Check } from 'typebox/value';
-import { projectKnownSet, validateConcepts, type CausalTriple, type ConceptOutcome } from '../src/domain/concepts.ts';
+import { projectKnownSet, validateConcepts, granularityWarnings, type ConceptOutcome } from '../src/domain/concepts.ts';
 import { DraftSchema } from '../src/domain/planning.ts';
 import { CanvasSchema, orderedNodes, type Canvas } from '../src/domain/route-editor.ts';
 import { ReportPayloadSchema, type ReportPayload, type TeachingReport } from '../src/domain/reports.ts';
@@ -9,7 +9,6 @@ import type { RouteView } from '../src/domain/types.ts';
 
 const concepts = ['shared', 'skipped', 'unseen'].map(id => ({ id, name: id, scopeNote: '概念边界' }));
 const evidence = [{ entryId: 'entry-1', quote: '原始学生回答' }];
-const triple: CausalTriple = { conceptId: 'shared', beforeWrongRule: '错误规则', beforeEvidence: evidence, effectiveAction: 'trace_state', afterVerifiedEvidence: evidence };
 const node = (id: string, conceptId = 'shared') => ({ id, title: id, goal: '目标', criteria: ['标准'], conceptIds: [conceptId] });
 const route: RouteView = { courseId: 'course', version: 2, status: 'frozen', concepts, nodes: [node('n1'), node('n2', 'skipped'), node('n3')] };
 const canvas: Canvas = { title: '课程', goal: '目标', depth: '深度', concepts, nodes: [node('n1')], edges: [] };
@@ -21,6 +20,44 @@ function report(id: string, outcome: ConceptOutcome, day: number, extra: Partial
 }
 
 describe('概念 Known Set', () => {
+  it('交通路口原则：三个概念、四条标准、三个外部直接先修均不告警', () => {
+    const nodes = [{ title: '合适粒度', conceptIds: ['a', 'b', 'c'], criteria: ['1', '2', '3', '4'] }];
+    const relations = ['p1', 'p2', 'p3'].map(to => ({ from: 'a', to, type: 'requires' as const }));
+    expect(granularityWarnings(nodes, relations)).toEqual([]);
+    expect(granularityWarnings([{ title: '旧节点', criteria: ['标准'] }], [])).toEqual([]);
+    expect(granularityWarnings([], [])).toEqual([]);
+  });
+
+  it('交通路口原则：分别诊断概念、标准与外部先修拥堵，不修改输入或抛错', () => {
+    const nodes = [
+      { title: '概念拥堵', conceptIds: ['a', 'b', 'c', 'd'], criteria: ['标准'] },
+      { title: '标准拥堵', conceptIds: ['a'], criteria: ['1', '2', '3', '4', '5'] },
+      { title: '先修拥堵', conceptIds: ['a'], criteria: ['标准'] },
+    ];
+    const relations = ['p1', 'p2', 'p3', 'p4'].map(to => ({ from: 'a', to, type: 'requires' as const }));
+    const before = structuredClone({ nodes, relations });
+    const warnings = granularityWarnings(nodes, relations);
+    expect(warnings).toHaveLength(3);
+    expect(warnings[0]).toContain('核心概念超过 3 个');
+    expect(warnings[1]).toContain('完成标准超过 4 条');
+    expect(warnings[2]).toContain('外部直接先修概念超过 3 个');
+    expect(warnings.every(w => w.includes('认知拥堵') && w.includes('拆成更细的连续节点'))).toBe(true);
+    expect({ nodes, relations }).toEqual(before);
+  });
+
+  it('交通路口原则：跨本节概念去重，只统计向外的直接 requires', () => {
+    const nodes = [{ title: '去重与方向', conceptIds: ['a', 'b'], criteria: ['标准'] }];
+    const relations = [
+      ...['a', 'b'].flatMap(from => ['p1', 'p2', 'p3'].map(to => ({ from, to, type: 'requires' as const }))),
+      { from: 'a', to: 'b', type: 'requires' as const },
+      { from: 'p1', to: 'p4', type: 'requires' as const },
+      { from: 'p5', to: 'a', type: 'requires' as const },
+      { from: 'a', to: 'p6', type: 'extends' as const },
+      { from: 'a', to: 'p7', type: 'contrasts' as const },
+    ];
+    expect(granularityWarnings(nodes, relations)).toEqual([]);
+    expect(granularityWarnings(nodes, [...relations, { from: 'b', to: 'p4', type: 'requires' }])).toHaveLength(1);
+  });
   it('T1: 旧路线、草案、报告与提交保持兼容', () => {
     const oldNode = { id: 'n1', title: '节点', goal: '目标', criteria: ['标准'] };
     const oldCanvas = { title: '课程', goal: '目标', depth: '深度', nodes: [oldNode], edges: [] };
@@ -54,19 +91,18 @@ describe('概念 Known Set', () => {
       nodes: [{ key: 'n1', title: '节点', goal: '目标', criteria: ['标准'], conceptIds: ['shared'] }] })).toBe(true);
   });
 
-  it('T3: 跨节点按时间演化、保留两份来源与最近因果三元组，并投影跳过状态', () => {
-    const early = report('r1', 'fragile', 1, { payload: { ...report('r1', 'fragile', 1).payload, causalTriples: [{ ...triple, effectiveAction: 'direct_rule' }] } });
-    const late = report('r3', 'solid', 3, { payload: { ...report('r3', 'solid', 3).payload, causalTriples: [triple] } });
+  it('T3: 跨节点按时间演化、保留两份来源，并投影跳过状态', () => {
+    const early = report('r1', 'fragile', 1);
+    const late = report('r3', 'solid', 3);
     const reports = [late, early];
     const before = structuredClone({ route, reports });
     expect(projectKnownSet(route, [], [early])[0].status).toBe('fragile');
     const result = projectKnownSet(route, [{ nodeId: 'n2', progress: '用户跳过', mastery: '未知', revision: 0 }], reports);
     expect(result).toEqual([
-      { conceptId: 'shared', status: 'solid', evidenceRefs: [{ nodeId: 'n1', reportId: 'r1', routeVersion: 1 }, { nodeId: 'n3', reportId: 'r3', routeVersion: 2 }], priorCausalTriple: triple },
+      { conceptId: 'shared', status: 'solid', evidenceRefs: [{ nodeId: 'n1', reportId: 'r1', routeVersion: 1 }, { nodeId: 'n3', reportId: 'r3', routeVersion: 2 }] },
       { conceptId: 'skipped', status: 'skipped', evidenceRefs: [] },
       { conceptId: 'unseen', status: 'unseen', evidenceRefs: [] },
     ]);
-    result[0].priorCausalTriple!.beforeEvidence[0].quote = '修改输出';
     expect({ route, reports }).toEqual(before);
   });
 
@@ -79,7 +115,7 @@ describe('概念 Known Set', () => {
   });
 
   it('报告及提交保留概念证据字段，拒绝缺失原始引文的条目', () => {
-    const extended = { ...report('r1', 'solid', 1).payload, causalTriples: [triple] };
+    const extended = report('r1', 'solid', 1).payload;
     const submission = { ...extended, criteria: [{ index: 0, assessment: 'student_answer_meets_standard', reason: '完成', evidence }] };
     expect(Check(ReportPayloadSchema, extended)).toBe(true);
     expect(Check(SubmissionSchema, submission)).toBe(true);
@@ -87,8 +123,6 @@ describe('概念 Known Set', () => {
     for (const schema of [ReportPayloadSchema, SubmissionSchema]) {
       const base = schema === ReportPayloadSchema ? extended : submission;
       expect(Check(schema, { ...base, conceptAssessments: [{ conceptId: 'shared', outcome: 'solid', note: '结论', evidence: [{ entryId: 'entry' }] }] })).toBe(false);
-      expect(Check(schema, { ...base, causalTriples: [{ ...triple, afterVerifiedEvidence: [] }] })).toBe(false);
-      expect(Check(schema, { ...base, causalTriples: [{ ...triple, beforeEvidence: [{ quote: '无来源' }] }] })).toBe(false);
     }
   });
 });

@@ -1,5 +1,5 @@
 import { Type, type Static } from 'typebox';
-import { ConceptAssessmentSchema, CausalTripleSchema } from './concepts.ts';
+import { ConceptAssessmentSchema } from './concepts.ts';
 import type { NodeStateView } from './types.ts';
 
 export const LearningProcessSchema = Type.Array(Type.Object({
@@ -12,7 +12,6 @@ export const ReportPayloadSchema = Type.Object({
   completionSummary: Type.Optional(Type.String({minLength:1,maxLength:4000})),
   learningProcess: Type.Optional(LearningProcessSchema),
   conceptAssessments: Type.Optional(Type.Array(ConceptAssessmentSchema)),
-  causalTriples: Type.Optional(Type.Array(CausalTripleSchema)),
   criteria: Type.Array(Type.Object({
     index: Type.Integer({ minimum: 0 }),
     outcome: Type.Union([Type.Literal('met'), Type.Literal('not_met'), Type.Literal('not_tested')]),

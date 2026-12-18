@@ -1,7 +1,7 @@
 import { syncBrandTheme } from './brand.js';
 import { query,command,setToken,consumeEvents,selectWorkspaceFolder } from './api.js';
 import { el,icon,ib,btn,badge,field,modal,confirmAction,notice,act,contextMenu } from './dom.js';
-import { markdown,bytes,pdfPreview,stripEval,conceptBadges } from './content.js';
+import { markdown,bytes,pdfPreview,conceptBadges } from './content.js';
 import { routeView,openProposalDecision } from './canvas.js';
 
 const read=(key,fallback)=>{try{return JSON.parse(localStorage.getItem(key))??fallback;}catch{return fallback;}};
@@ -228,10 +228,10 @@ function updateConversation(id,scrollToEnd=false){
   const rendered=[];
   const lastInherited=stored.findLastIndex(msg=>msg.inheritedFrom);
   for(const [index,msg] of stored.entries()){
-    rendered.push(el('article',{class:`message ${msg.role}`},el('div',{class:'message-label'},msg.role==='user'?'你':roleText[s.role],msg.incomplete?badge('未完成','warn'):null),markdown(msg.role==='assistant'?stripEval(msg.text):msg.text)));
+    rendered.push(el('article',{class:`message ${msg.role}`},el('div',{class:'message-label'},msg.role==='user'?'你':roleText[s.role],msg.incomplete?badge('未完成','warn'):null),markdown(msg.text)));
     if(s.role==='side'&&index===lastInherited)rendered.push(el('div',{class:'side-origin-divider',role:'separator','aria-label':'从此处创建侧聊'},el('span',{},'从此处创建侧聊')));
   }
-  if(partial&&!stored.some(m=>m.runId===partial.runId&&m.role==='assistant'))rendered.push(el('article',{class:'message assistant live'},el('div',{class:'message-label'},roleText[s.role],badge(partial.done?'同步中':'生成中','accent')),markdown(stripEval(partial.text??'',!partial.done)||'正在准备回复…')));
+  if(partial&&!stored.some(m=>m.runId===partial.runId&&m.role==='assistant'))rendered.push(el('article',{class:'message assistant live'},el('div',{class:'message-label'},roleText[s.role],badge(partial.done?'同步中':'生成中','accent')),markdown(partial.text||'正在准备回复…')));
   if(!rendered.length)rendered.push(el('div',{class:'conversation-empty'},icon(s.role==='main'?'logo':s.role==='side'?'branch':'file',27),el('h3',{},s.role==='main'?'你想学些什么？':s.role==='side'?'开始侧聊':'开始这个节点'),el('p',{class:'muted'},s.role==='main'?'告诉主教学你想学什么、已有基础，以及希望达到的程度。':s.role==='side'?'从来源会话的上下文继续讨论。':'提出问题或发送练习答案；完成后由你明确提交。')));
   pane.messages.replaceChildren(...rendered,...sessionCards(s));
   if(atEnd||scrollToEnd)requestAnimationFrame(()=>{pane.transcript.scrollTop=pane.transcript.scrollHeight;});
