@@ -25,6 +25,10 @@ export class RouteRevisions {
       validateConceptOrder(value.nodes, value.conceptRelations ?? []);
     }
     if (!this.store.course(courseId)) throw new ApplicationError('NOT_FOUND','教学不存在。');
+    const materials = this.store.planning(courseId)?.input.materials ?? '';
+    if (value.nodes.some(node => node.referenceQuotes?.some(q => !q.trim() || !materials.includes(q)))) {
+      throw new ApplicationError('INVALID_ROUTE', '节点 referenceQuotes 必须逐字来自 plan_learning 保存的 materials；无参考资料时请省略 referenceQuotes。');
+    }
     return this.store.transaction(()=>{
       const old=this.get(courseId,target);
       if ((old?.revision ?? 0)!==revision) throw new ApplicationError('CONFLICT','编辑稿已变更。');
