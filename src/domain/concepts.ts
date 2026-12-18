@@ -72,16 +72,37 @@ export function projectKnownSet(route: RouteView, states: readonly NodeStateView
   });
 }
 
-/** 交通路口原则：只诊断拥堵，不阻止保存；requires 从当前概念指向先修。 */
+/** 检查 requires 先修关系是否存在时间倒挂：A requires B 时，B 首次出现的节点不能晚于 A 首次出现的节点。 */
+export function validateConceptOrder(nodes: readonly Pick<NodeDefinition, 'title' | 'conceptIds'>[], relations: readonly ConceptRelation[] = []): void {
+  const firstIndex = new Map<string, number>();
+  nodes.forEach((node, index) => {
+    for (const cid of node.conceptIds ?? []) if (!firstIndex.has(cid)) firstIndex.set(cid, index);
+  });
+  for (const r of relations) {
+    if (r.type !== 'requires') continue;
+    const fromAt = firstIndex.get(r.from), toAt = firstIndex.get(r.to);
+    if (fromAt !== undefined && toAt !== undefined && toAt > fromAt) {
+      throw new ApplicationError('INVALID_ROUTE', `概念先修时间倒挂：${r.from}（首次出现于第 ${fromAt + 1} 节）依赖 ${r.to}（首次出现于第 ${toAt + 1} 节），请调整节点顺序或修正 conceptIds/conceptRelations。`);
+    }
+  }
+}
+
+/** 交通路口原则：只诊断拥堵与先修倒挂，不阻止保存；requires 从当前概念指向先修。 */
 export function granularityWarnings(nodes: readonly Pick<NodeDefinition, 'title' | 'criteria' | 'conceptIds'>[], conceptRelations: readonly ConceptRelation[] = []): string[] {
+  const firstIndex = new Map<string, number>();
+  nodes.forEach((node, index) => {
+    for (const cid of node.conceptIds ?? []) if (!firstIndex.has(cid)) firstIndex.set(cid, index);
+  });
   return nodes.flatMap((node, index) => {
     const ids = new Set(node.conceptIds ?? []);
     const prerequisites = new Set(conceptRelations.filter(r => r.type === 'requires' && ids.has(r.from) && !ids.has(r.to)).map(r => r.to));
+    const forwardReqs = [...prerequisites].filter(prereqId => (firstIndex.get(prereqId) ?? -1) > index);
     const reasons = [
       (node.conceptIds?.length ?? 0) > 3 ? '核心概念超过 3 个' : '',
       node.criteria.length > 4 ? '完成标准超过 4 条' : '',
       prerequisites.size > 3 ? '外部直接先修概念超过 3 个（去重后）' : '',
+      forwardReqs.length ? `先修概念（${forwardReqs.join('、')}）首次出现在后续节点，存在时间倒挂` : '',
     ].filter(Boolean);
-    return reasons.length ? ['节点「' + (node.title || String(index + 1)) + '」存在认知拥堵：' + reasons.join('；') + '。建议拆成更细的连续节点。'] : [];
+    return reasons.length ? ['节点「' + (node.title || String(index + 1)) + '」存在认知拥堵或顺序问题：' + reasons.join('；') + '。建议拆成更细的连续节点或调整顺序。'] : [];
   });
 }

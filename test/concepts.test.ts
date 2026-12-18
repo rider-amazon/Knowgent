@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Check } from 'typebox/value';
-import { projectKnownSet, validateConcepts, granularityWarnings, type ConceptOutcome } from '../src/domain/concepts.ts';
+import { projectKnownSet, validateConceptOrder, validateConcepts, granularityWarnings, type ConceptOutcome } from '../src/domain/concepts.ts';
 import { DraftSchema } from '../src/domain/planning.ts';
 import { CanvasSchema, orderedNodes, type Canvas } from '../src/domain/route-editor.ts';
 import { ReportPayloadSchema, type ReportPayload, type TeachingReport } from '../src/domain/reports.ts';
@@ -124,5 +124,12 @@ describe('概念 Known Set', () => {
       const base = schema === ReportPayloadSchema ? extended : submission;
       expect(Check(schema, { ...base, conceptAssessments: [{ conceptId: 'shared', outcome: 'solid', note: '结论', evidence: [{ entryId: 'entry' }] }] })).toBe(false);
     }
+  });
+
+  it('拦截先修时间倒挂（requires 指向后续节点才首次出现的概念）', () => {
+    const ordered = [node('n1', 'shared'), node('n2', 'skipped')];
+    expect(() => validateConceptOrder(ordered, [{ from: 'skipped', to: 'shared', type: 'requires' }])).not.toThrow();
+    expect(() => validateConceptOrder(ordered, [{ from: 'shared', to: 'skipped', type: 'requires' }])).toThrow(expect.objectContaining({ code: 'INVALID_ROUTE' }));
+    expect(granularityWarnings(ordered, [{ from: 'shared', to: 'skipped', type: 'requires' }])[0]).toContain('时间倒挂');
   });
 });

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Check } from 'typebox/value';
 import { CanvasSchema, orderedNodes, type Canvas } from '../domain/route-editor.ts';
-import { validateConcepts } from '../domain/concepts.ts';
+import { validateConceptOrder, validateConcepts } from '../domain/concepts.ts';
 import type { RouteView } from '../domain/types.ts';
 import { passed, progressOf } from '../domain/planning.ts';
 import type { SqliteLearningStore } from '../adapters/sqlite-learning-store.ts';
@@ -22,6 +22,7 @@ export class RouteRevisions {
     const nodeConceptIds = value.nodes.flatMap(node => node.conceptIds ?? []);
     if (value.concepts?.length || value.conceptRelations?.length || nodeConceptIds.length) {
       validateConcepts(value.concepts ?? [], value.conceptRelations ?? [], nodeConceptIds);
+      validateConceptOrder(value.nodes, value.conceptRelations ?? []);
     }
     if (!this.store.course(courseId)) throw new ApplicationError('NOT_FOUND','教学不存在。');
     return this.store.transaction(()=>{
