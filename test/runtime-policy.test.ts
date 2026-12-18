@@ -6,6 +6,7 @@ import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { fauxProvider, fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { getCurrentTools, getCurrentSystemPrompt } from '@earendil-works/pi-ai';
 import { createLearningApplication } from '../src/bootstrap.ts';
+import { PiLearningRuntime } from '../src/adapters/pi-learning-runtime.ts';
 import { configuredModel } from '../src/adapters/pi-model.ts';
 import type { ApplicationApi, AppEvent, CommandOutput, QueryOutput } from '../src/application/contracts.ts';
 import type { Assessment } from '../src/domain/assessment.ts';
@@ -144,5 +145,62 @@ describe('真实适配分支的回合权限和正式回执', () => {
     expect(query(f.app, 'report.list', f.id)).toMatchObject({ reports: [{ status: 'pending' }] });
     f.provider.setResponses([(context) => { expect(getCurrentTools(context.messages)).toHaveLength(0); return fauxAssistantMessage('普通消息不继承失败回合的权限。'); }]);
     await execute(f.app, { type: 'message.send', sessionId: f.main, text: '继续普通讨论' });
+  });
+  it('teacher 正文明文高亮 fragile/regressed 前置提醒，且 suggest_finish 护栏拦截未覆盖或仍有疑问的收尾', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'teacher-policy-')); roots.push(root);
+    const provider = fauxProvider({ provider: 'live-branch-policy-fixture' });
+    const models = await ModelRuntime.create({ authPath: join(root, 'fixture-auth.json'), modelsPath: null, allowModelNetwork: false, refreshOnCreate: false });
+    models.registerNativeProvider(provider.provider);
+    vi.mocked(configuredModel).mockResolvedValue({ runtime: models, model: provider.getModel() });
+    const runtime = new PiLearningRuntime(root, () => undefined, { provider: 'offline', model: 'test' });
+    const suggestFinish = vi.fn(() => ({ suggested: true }));
+    await runtime.open('t-guard', {
+      role: 'teacher',
+      fixture: false,
+      course: { goal: '计网', basis: '零基础', depth: '原理' },
+      node: { title: '路由转发', goal: '区分路由与转发', criteria: ['区分路由与转发', '说明查表转发流程'], conceptIds: ['c_route'] },
+      previousLearning: [],
+      conceptProjection: {
+        currentConcepts: [{ id: 'c_route', name: '路由转发', scopeNote: '控制面与数据面' }],
+        knownAnchors: [
+          { conceptId: 'c_ip', name: 'IP 数据报', status: 'fragile', relation: 'requires', sourceNodeId: 'n6', note: '对路由器改哪些字段仍存疑虑' },
+          { conceptId: 'c_mac', name: 'MAC 地址', status: 'regressed', relation: 'requires', sourceNodeId: 'n4', note: '跨网段误以为目的MAC不变' },
+        ],
+        futureBoundary: [{ conceptId: 'c_tcp', name: 'TCP', nodeId: 'n10', status: 'unseen' }],
+      },
+    }, { bindings: { submitReport: async () => { throw new Error('unused'); }, reviewReport: async () => { throw new Error('unused'); }, suggestFinish } });
+    try {
+      let seenPrompt = '';
+      let firstToolError = false;
+      provider.setResponses([
+        (context) => {
+          seenPrompt = getCurrentSystemPrompt(context.messages) ?? '';
+          return fauxAssistantMessage(fauxToolCall('suggest_finish', {
+            criteriaCheck: [{ index: 0, studentAnswered: true, briefEvidence: '答对第一条' }],
+            studentHasOpenDoubt: true,
+          }), { stopReason: 'toolUse' });
+        },
+        (context) => {
+          const toolRes = context.messages.findLast((m) => m.role === 'toolResult') as { isError?: boolean } | undefined;
+          firstToolError = Boolean(toolRes?.isError);
+          return fauxAssistantMessage(fauxToolCall('suggest_finish', {
+            criteriaCheck: [
+              { index: 0, studentAnswered: true, briefEvidence: '独立区分了路由与转发' },
+              { index: 1, studentAnswered: true, briefEvidence: '完整说明了查表转发流程' },
+            ],
+            studentHasOpenDoubt: false,
+          }), { stopReason: 'toolUse' });
+        },
+        fauxAssistantMessage('全部标准已验证，可准备收尾。'),
+      ]);
+      await runtime.send('t-guard', '开始学习', () => {});
+      expect(seenPrompt).toContain('当前已知前置薄弱/回退提醒：');
+      expect(seenPrompt).toContain('- IP 数据报（薄弱）：对路由器改哪些字段仍存疑虑');
+      expect(seenPrompt).toContain('- MAC 地址（回退）：跨网段误以为目的MAC不变');
+      expect(firstToolError).toBe(true);
+      expect(suggestFinish).toHaveBeenCalledTimes(1);
+    } finally {
+      await runtime.close('t-guard');
+    }
   });
 });
