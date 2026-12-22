@@ -367,6 +367,7 @@ function edgePath(a, b, isDag) {
 export function knownSetView(container, tab, ctx) {
   let disposed = false;
   let mode = tab.mode || 'course'; // 'course' | 'profile'
+  let previewTarget = tab.previewTarget || null; // 'draft' | 'proposal' | null
   let unseenLabelMode = 'auto'; // 'auto' | 'show' | 'hide'
   let selectedCourseId = tab.courseId || ctx.currentCourseId || '';
   let filter = 'all';
@@ -549,14 +550,32 @@ export function knownSetView(container, tab, ctx) {
     }, ico);
   }
 
+  function activeCourseRoute(entry) {
+    if (!entry) return { route: null, previewLabel: '' };
+    if (previewTarget === 'proposal' && entry.proposalRoute?.concepts?.length) {
+      return { route: entry.proposalRoute, previewLabel: '提案预览' };
+    }
+    if (previewTarget === 'draft' && !entry.route?.concepts?.length && entry.draftRoute?.concepts?.length) {
+      return { route: entry.draftRoute, previewLabel: '草图预览' };
+    }
+    if (entry.route?.concepts?.length) return { route: entry.route, previewLabel: '' };
+    if (entry.draftRoute?.concepts?.length) return { route: entry.draftRoute, previewLabel: '草图预览' };
+    if (entry.proposalRoute?.concepts?.length) return { route: entry.proposalRoute, previewLabel: '提案预览' };
+    return { route: null, previewLabel: '' };
+  }
+
   function renderHeader() {
     const activeCourse = entries.find(e => e.course.id === selectedCourseId);
+    const { previewLabel } = mode === 'course' ? activeCourseRoute(activeCourse) : { previewLabel: '' };
     const titleText = mode === 'profile' ? '个人知识画像' : (activeCourse?.course.title || '教学概念图谱');
 
     header.replaceChildren(
       el('div', {},
         el('p', { class: 'eyebrow' }, 'Known Set'),
-        el('h2', {}, titleText),
+        el('div', { class: 'ks-title-row' },
+          el('h2', {}, titleText),
+          previewLabel ? el('span', { class: 'badge warn' }, previewLabel) : null,
+        ),
       ),
       el('div', { class: 'ks-controls tool-row' },
         mode === 'profile' ? buildUnseenLabelButton() : null,
@@ -587,7 +606,7 @@ export function knownSetView(container, tab, ctx) {
     const prevScroll = track.scrollLeft;
     const parts = [
       makeTrackNode('个人画像', mode === 'profile', true, () => {
-        if (mode !== 'profile') { mode = 'profile'; rebuildGraph(); }
+        if (mode !== 'profile') { mode = 'profile'; previewTarget = null; rebuildGraph(); }
       }),
     ];
     entries.forEach((en, idx) => {
@@ -597,6 +616,7 @@ export function knownSetView(container, tab, ctx) {
         if (mode !== 'course' || selectedCourseId !== en.course.id) {
           mode = 'course';
           selectedCourseId = en.course.id;
+          previewTarget = null;
           rebuildGraph();
         }
       }));
@@ -698,14 +718,19 @@ export function knownSetView(container, tab, ctx) {
       return;
     }
     if (!entries.some(e => e.course.id === selectedCourseId)) {
-      selectedCourseId = entries.find(e => e.route?.concepts?.length)?.course.id ?? entries[0].course.id;
+      selectedCourseId = entries.find(e => e.route?.concepts?.length || e.draftRoute?.concepts?.length)?.course.id ?? entries[0].course.id;
     }
     if (mode === 'course') {
       const target = entries.find(e => e.course.id === selectedCourseId);
-      const data = target ? buildCourseGraphData(target.course, target.route, target.knownSet, target.reports) : { nodes: [], edges: [] };
+      const { route: activeRoute, previewLabel } = activeCourseRoute(target);
+      const isPreview = Boolean(previewLabel);
+      const data = target && activeRoute
+        ? buildCourseGraphData(target.course, activeRoute, isPreview ? [] : target.knownSet, isPreview ? [] : target.reports)
+        : { nodes: [], edges: [] };
       edges = data.edges;
       const laid = layoutUniversalDAG(data.nodes, edges);
-      nodes = laid.nodes; guides = laid.guides; worldBounds = laid.bounds; metaSpan.textContent = laid.meta;
+      nodes = laid.nodes; guides = laid.guides; worldBounds = laid.bounds;
+      metaSpan.textContent = isPreview ? `${laid.meta} · ${previewLabel}（尚未确认）` : laid.meta;
     } else {
       const data = buildProfileGraphData(entries.filter(e => e.route?.concepts?.length));
       edges = data.edges;
@@ -719,13 +744,22 @@ export function knownSetView(container, tab, ctx) {
   async function loadData() {
     const courseList = ctx.getCourses();
     const loaded = await Promise.all(courseList.map(async course => {
-      const [r, rep] = await Promise.allSettled([
+      const [r, rep, draftEd, propEd] = await Promise.allSettled([
         query({ type: 'route.get', courseId: course.id }),
         query({ type: 'report.list', courseId: course.id }),
+        query({ type: 'editor.get', courseId: course.id, target: 'draft' }),
+        query({ type: 'editor.get', courseId: course.id, target: 'proposal' }),
       ]);
+      const pickEditing = res => {
+        if (res.status !== 'fulfilled') return null;
+        const ed = res.value;
+        return ed?.status === 'editing' ? (ed.history?.[ed.cursor] ?? null) : null;
+      };
       return {
         course,
         route: r.status === 'fulfilled' ? r.value?.route : null,
+        draftRoute: pickEditing(draftEd),
+        proposalRoute: pickEditing(propEd),
         knownSet: r.status === 'fulfilled' ? (r.value?.knownSet ?? []) : [],
         reports: rep.status === 'fulfilled' ? (rep.value?.reports ?? []) : [],
       };

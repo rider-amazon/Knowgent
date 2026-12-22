@@ -26,7 +26,7 @@ const paths={
   undo:'m9 5-5 5 5 5m-5-5h10a5 5 0 0 1 5 5v4', redo:'m15 5 5 5-5 5m5-5H10a5 5 0 0 0-5 5v4',
   clip:'m8 13 7-7a3 3 0 0 1 4 4l-9 9a5 5 0 0 1-7-7l9-9m-7 11 8-8',
   play:'m7 4 13 8-13 8z', retry:'M19 9A8 8 0 1 0 20 15m-1-11v5h-5',
-  copy:'M8 8h12v12H8z M16 4H4v12', file:'M5 3h10l4 4v14H5z M14 3v5h5',
+  copy:'M8 8h12v12H8z M16 4H4v12', file:'M5 3h10l4 4v14H5z M14 3v5h5', plan:'M5 4h14v16H5z M9 9h6M9 13h6M9 17h4',
   minus:'M5 12h14', focus:'M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5', restore:'M4 9h5V4m6 0v5h5M4 15h5v5m6 0v-5h5', link:'M10 7l2-2a4 4 0 1 1 6 6l-3 3m-1 3-2 2a4 4 0 1 1-6-6l3-3m-1 6 8-8',
 };
 export function icon(name,size=18){
