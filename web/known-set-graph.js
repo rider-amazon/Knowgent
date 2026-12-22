@@ -204,79 +204,149 @@ function layoutUniversalDAG(rawNodes, rawEdges) {
   };
 }
 
-function layoutUniversalProfile(rawNodes, courses) {
+function layoutUniversalProfile(rawNodes, rawEdges, courses) {
   if (!rawNodes.length) return { nodes: [], guides: [], bounds: { minX: -200, maxX: 200, minY: -150, maxY: 150 }, meta: '暂无概念数据' };
-  const clusters = courses.map(courseName => {
-    const list = rawNodes.filter(n => n.course === courseName);
-    // Distribute nodes into concentric rings guaranteeing >= 86px chord spacing between neighbors
-    const rings = [];
-    let remain = list.slice();
-    let ringIdx = 0;
-    while (remain.length) {
-      const r = ringIdx === 0
-        ? (list.length <= 1 ? 0 : Math.max(72, Math.min(115, (Math.min(remain.length, 8) * 86) / (2 * Math.PI))))
-        : rings[ringIdx - 1].r + 98;
-      const cap = r === 0 ? 1 : Math.max(6, Math.floor((2 * Math.PI * r) / 86));
-      // If remaining barely exceeds cap on first ring, split evenly across 2 rings
-      const take = remain.length <= cap ? remain.length : Math.min(cap, Math.ceil(remain.length / Math.ceil(remain.length / cap)));
-      rings.push({ r, items: remain.slice(0, take) });
-      remain = remain.slice(take);
-      ringIdx++;
-    }
-    const outerR = (rings.at(-1)?.r ?? 60) + 46;
-    return { courseName, list, rings, outerR };
+
+  const gridCols = Math.min(3, Math.max(1, Math.ceil(Math.sqrt(courses.length))));
+  const anchors = {};
+  const spreadX = 430, spreadY = 340;
+  courses.forEach((cname, i) => {
+    const col = i % gridCols;
+    const row = Math.floor(i / gridCols);
+    const colsInRow = Math.min(gridCols, courses.length - row * gridCols);
+    anchors[cname] = {
+      x: (col - (colsInRow - 1) / 2) * spreadX,
+      y: row * spreadY + (col % 2 === 1 ? -32 : 24),
+    };
   });
 
-  // Pack clusters into rows dynamically using each cluster's real outer radius
-  const gridCols = Math.min(3, Math.max(1, Math.ceil(Math.sqrt(clusters.length))));
-  const rows = [];
-  for (let i = 0; i < clusters.length; i += gridCols) rows.push(clusters.slice(i, i + gridCols));
+  // Topological seeding per course cluster to minimize edge crossings before force relaxation
+  const reqParents = Object.fromEntries(rawNodes.map(n => [n.id, []]));
+  for (const e of rawEdges) {
+    if (e.type === 'requires' && reqParents[e.to] && reqParents[e.from]) {
+      reqParents[e.to].push(e.from);
+    }
+  }
+  const depthMap = {};
+  const vis = new Set();
+  const getDepth = (id) => {
+    if (depthMap[id] !== undefined) return depthMap[id];
+    if (vis.has(id)) return 0;
+    vis.add(id);
+    const ps = reqParents[id] || [];
+    depthMap[id] = ps.length ? Math.max(...ps.map(getDepth)) + 1 : 0;
+    vis.delete(id);
+    return depthMap[id];
+  };
+  rawNodes.forEach(n => getDepth(n.id));
 
-  const placed = [];
-  const guides = [];
-  const gap = 76;
-  let curY = 0;
-
-  rows.forEach((row, rIdx) => {
-    const rowMaxR = Math.max(...row.map(c => c.outerR));
-    if (rIdx > 0) curY += rowMaxR + gap;
-    let curX = 0;
-    const rowWidth = row.reduce((s, c, idx) => s + c.outerR * 2 + (idx ? gap : 0), 0);
-    curX = -rowWidth / 2;
-    row.forEach((cl, cIdx) => {
-      const cx = curX + cl.outerR;
-      const cy = curY;
-      curX += cl.outerR * 2 + gap;
-      guides.push({ type: 'cluster', cx, cy, r: cl.outerR, label: `${cl.courseName} (${cl.list.length})` });
-      cl.rings.forEach((ring, ri) => {
-        const offset = ri % 2 === 1 ? Math.PI / Math.max(1, ring.items.length) : 0;
-        ring.items.forEach((n, i) => {
-          const angle = -Math.PI / 2 + offset + (i / Math.max(1, ring.items.length)) * Math.PI * 2;
-          const tx = cx + Math.cos(angle) * ring.r;
-          const ty = cy + Math.sin(angle) * ring.r;
-          placed.push({ ...n, tx, ty, x: tx, y: ty, vx: 0, vy: 0 });
+  const simNodes = [];
+  courses.forEach((cname) => {
+    const anc = anchors[cname];
+    const members = rawNodes.filter(n => n.course === cname);
+    const maxD = Math.max(0, ...members.map(m => depthMap[m.id] || 0));
+    const layers = Array.from({ length: maxD + 1 }, () => []);
+    members.forEach(m => layers[depthMap[m.id] || 0].push(m));
+    const posY = {};
+    layers.forEach((layer, d) => {
+      layer.sort((a, b) => {
+        const pA = reqParents[a.id], pB = reqParents[b.id];
+        const avgA = pA.length ? pA.reduce((s, p) => s + (posY[p] ?? 0), 0) / pA.length : (a.nodeIndex ?? 0) * 20;
+        const avgB = pB.length ? pB.reduce((s, p) => s + (posY[p] ?? 0), 0) / pB.length : (b.nodeIndex ?? 0) * 20;
+        return avgA - avgB || (a.nodeIndex ?? 0) - (b.nodeIndex ?? 0);
+      });
+      const colX = anc.x + (d - maxD / 2) * 58;
+      layer.forEach((n, i) => {
+        const ly = (i - (layer.length - 1) / 2) * 54;
+        posY[n.id] = ly;
+        simNodes.push({
+          ...n,
+          x: colX,
+          y: anc.y + ly,
+          vx: 0,
+          vy: 0,
+          ancX: colX,
+          ancY: anc.y + ly * 0.65,
+          isQuiet: n.status === 'unseen',
         });
       });
     });
-    curY += rowMaxR;
   });
 
-  const minX = Math.min(...guides.map(g => g.cx - g.r)) - 40;
-  const maxX = Math.max(...guides.map(g => g.cx + g.r)) + 40;
-  const minY = Math.min(...guides.map(g => g.cy - g.r)) - 50;
-  const maxY = Math.max(...guides.map(g => g.cy + g.r)) + 40;
+  const byId = new Map(simNodes.map(n => [n.id, n]));
+
+  // Gentle force relaxation (160 iterations) preserving topological order with organic spacing
+  for (let iter = 0; iter < 160; iter++) {
+    const alpha = Math.max(0.06, 1 - iter / 180);
+    for (let i = 0; i < simNodes.length; i++) {
+      const a = simNodes[i];
+      for (let j = i + 1; j < simNodes.length; j++) {
+        const b = simNodes[j];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const dist = Math.hypot(dx, dy) || 0.1;
+        const minW = (a.isQuiet && b.isQuiet) ? 44 : 96;
+        const minH = (a.isQuiet && b.isQuiet) ? 36 : 52;
+        const rep = (a.course === b.course ? 900 : 2400) / (dist * dist + 140);
+        const fx = (dx / dist) * rep * alpha;
+        const fy = (dy / dist) * rep * alpha;
+        a.vx -= fx; a.vy -= fy;
+        b.vx += fx; b.vy += fy;
+
+        if (Math.abs(dx) < minW && Math.abs(dy) < minH) {
+          const ox = (minW - Math.abs(dx)) * 0.14;
+          const oy = (minH - Math.abs(dy)) * 0.14;
+          if (ox < oy) {
+            const s = dx >= 0 ? 1 : -1;
+            a.vx -= s * ox; b.vx += s * ox;
+          } else {
+            const s = dy >= 0 ? 1 : -1;
+            a.vy -= s * oy; b.vy += s * oy;
+          }
+        }
+      }
+    }
+    for (const e of rawEdges) {
+      const a = byId.get(e.from), b = byId.get(e.to);
+      if (!a || !b) continue;
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const dist = Math.hypot(dx, dy) || 1;
+      const target = (a.isQuiet && b.isQuiet) ? 58 : 88;
+      const pull = (dist - target) * 0.036 * alpha;
+      const fx = (dx / dist) * pull, fy = (dy / dist) * pull;
+      a.vx += fx; a.vy += fy;
+      b.vx -= fx; b.vy -= fy;
+    }
+    for (const n of simNodes) {
+      n.vx += (n.ancX - n.x) * 0.026 * alpha;
+      n.vy += (n.ancY - n.y) * 0.022 * alpha;
+      n.vx *= 0.80; n.vy *= 0.80;
+      n.x += n.vx; n.y += n.vy;
+    }
+  }
+
+  simNodes.forEach(n => { n.tx = n.x; n.ty = n.y; n.vx = 0; n.vy = 0; });
+
+  const guides = courses.map(cname => {
+    const members = simNodes.filter(n => n.course === cname);
+    const cx = members.reduce((s, m) => s + m.x, 0) / Math.max(1, members.length);
+    const minY = Math.min(...members.map(m => m.y));
+    const learned = members.filter(m => m.status !== 'unseen').length;
+    return { type: 'cluster-header', x: cx, y: minY - 34, title: cname, sub: `已接触 ${learned} / ${members.length}` };
+  });
+
+  const xs = simNodes.map(n => n.x), ys = simNodes.map(n => n.y);
   return {
-    nodes: placed,
+    nodes: simNodes,
     guides,
-    bounds: { minX, maxX, minY, maxY },
-    meta: `${courses.length} 门教学 · ${placed.length} 个概念（同名自动合并取最新状态）`,
+    bounds: { minX: Math.min(...xs) - 90, maxX: Math.max(...xs) + 90, minY: Math.min(...ys) - 85, maxY: Math.max(...ys) + 60 },
+    meta: `${courses.length} 门教学 · ${simNodes.length} 个概念（同名自动合并取最新状态）`,
   };
 }
 
 function edgePath(a, b, isDag) {
   if (!isDag) {
-    const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2 - 14;
-    return `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} Q ${mx.toFixed(1)} ${my.toFixed(1)}, ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
+    return `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} L ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
   }
   const colSpan = Math.abs((b.col ?? 0) - (a.col ?? 0));
   if (colSpan === 0) {
@@ -297,6 +367,7 @@ function edgePath(a, b, isDag) {
 export function knownSetView(container, tab, ctx) {
   let disposed = false;
   let mode = tab.mode || 'course'; // 'course' | 'profile'
+  let unseenLabelMode = 'auto'; // 'auto' | 'show' | 'hide'
   let selectedCourseId = tab.courseId || ctx.currentCourseId || '';
   let filter = 'all';
   let entries = [];
@@ -313,8 +384,10 @@ export function knownSetView(container, tab, ctx) {
   const svg = svgEl('svg', { class: 'ks-svg' });
   const defs = svgEl('defs');
   const marker = svgEl('marker', { id: 'ks-arrow', viewBox: '0 0 10 10', refX: 18, refY: 5, markerWidth: 6, markerHeight: 6, orient: 'auto' });
-  marker.append(svgEl('path', { d: 'M 0 1 L 10 5 L 0 9 z', fill: 'currentColor', opacity: 0.55 }));
-  defs.append(marker);
+  marker.append(svgEl('path', { d: 'M 0 1 L 10 5 L 0 9 z', fill: 'currentColor', opacity: 0.6 }));
+  const markerSm = svgEl('marker', { id: 'ks-arrow-sm', viewBox: '0 0 10 10', refX: 14, refY: 5, markerWidth: 5.5, markerHeight: 5.5, orient: 'auto' });
+  markerSm.append(svgEl('path', { d: 'M 0 1 L 10 5 L 0 9 z', fill: 'currentColor', opacity: 0.6 }));
+  defs.append(marker, markerSm);
   const viewport = svgEl('g');
   const gGuides = svgEl('g');
   const gEdges = svgEl('g');
@@ -344,6 +417,8 @@ export function knownSetView(container, tab, ctx) {
   function applyTransform() {
     viewport.setAttribute('transform', `translate(${view.x.toFixed(1)}, ${view.y.toFixed(1)}) scale(${view.k.toFixed(3)})`);
     zoomLabel.textContent = `${Math.round(view.k * 100)}%`;
+    const revealQuiet = mode === 'profile' && (unseenLabelMode === 'show' || (unseenLabelMode === 'auto' && view.k >= 1.35));
+    stageWrap.classList.toggle('ks-show-quiet-labels', revealQuiet);
   }
 
   function zoomBy(factor, cx, cy) {
@@ -396,6 +471,36 @@ export function knownSetView(container, tab, ctx) {
     popover.hidden = false;
   }
 
+  function buildUnseenLabelButton() {
+    const meta = {
+      auto: { label: '未学文字：自动（放大或悬停显示，点击切换）', next: 'show' },
+      show: { label: '未学文字：全部显示（点击切换）', next: 'hide' },
+      hide: { label: '未学文字：隐藏（仅悬停显示，点击切换）', next: 'auto' },
+    }[unseenLabelMode];
+    const ico = svgEl('svg', { viewBox: '0 0 18 18', width: 17, height: 17, 'aria-hidden': 'true' });
+    if (unseenLabelMode === 'show') {
+      ico.append(svgEl('circle', { cx: 9, cy: 9, r: 6.5, fill: 'currentColor' }));
+    } else if (unseenLabelMode === 'auto') {
+      ico.append(
+        svgEl('circle', { cx: 9, cy: 9, r: 6.5, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5 }),
+        svgEl('circle', { cx: 9, cy: 9, r: 3, fill: 'currentColor' }),
+      );
+    } else {
+      ico.append(svgEl('circle', { cx: 9, cy: 9, r: 6.5, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5 }));
+    }
+    return el('button', {
+      type: 'button',
+      class: 'icon-button ks-label-mode-btn',
+      title: meta.label,
+      'aria-label': meta.label,
+      onclick: () => {
+        unseenLabelMode = meta.next;
+        renderHeader();
+        applyTransform();
+      },
+    }, ico);
+  }
+
   function renderHeader() {
     const coursePicker = mode === 'course'
       ? el('select', { class: 'ks-course-select', 'aria-label': '选择教学', onchange: e => { selectedCourseId = e.target.value; rebuildGraph(); } },
@@ -408,12 +513,13 @@ export function knownSetView(container, tab, ctx) {
         el('p', { class: 'eyebrow' }, 'Known Set'),
         el('h2', {}, mode === 'course' ? '教学概念图谱' : '个人知识画像'),
       ),
-      el('div', { class: 'ks-controls' },
+      el('div', { class: 'ks-controls tool-row' },
         el('div', { class: 'ks-seg', role: 'tablist' },
           el('button', { type: 'button', class: `ks-seg-btn${mode === 'course' ? ' active' : ''}`, onclick: () => { mode = 'course'; rebuildGraph(); } }, '按教学'),
           el('button', { type: 'button', class: `ks-seg-btn${mode === 'profile' ? ' active' : ''}`, onclick: () => { mode = 'profile'; rebuildGraph(); } }, '个人画像'),
         ),
         coursePicker,
+        mode === 'profile' ? buildUnseenLabelButton() : null,
         ib('retry', '刷新概念状态', () => void loadData()),
       ),
     );
@@ -463,27 +569,31 @@ export function knownSetView(container, tab, ctx) {
           svgEl('line', { x1: g.x, y1: g.y1, x2: g.x, y2: g.y2, class: 'ks-guide-line' }),
           Object.assign(svgEl('text', { x: g.x, y: g.y1 - 8, 'text-anchor': 'middle', class: 'ks-guide-label' }), { textContent: g.label }),
         );
-      } else {
+      } else if (g.type === 'cluster-header') {
         gGuides.append(
-          svgEl('circle', { cx: g.cx, cy: g.cy, r: g.r, class: 'ks-cluster-ring' }),
-          Object.assign(svgEl('text', { x: g.cx, y: g.cy - g.r - 10, 'text-anchor': 'middle', class: 'ks-cluster-label' }), { textContent: g.label }),
+          Object.assign(svgEl('text', { x: g.x, y: g.y, 'text-anchor': 'middle', class: 'ks-cluster-label' }), { textContent: g.title }),
+          Object.assign(svgEl('text', { x: g.x, y: g.y + 15, 'text-anchor': 'middle', class: 'ks-cluster-sub' }), { textContent: g.sub }),
         );
       }
     }
 
+    const isProfile = mode === 'profile';
     edges.forEach((e, idx) => {
-      const attrs = { class: `ks-edge${e.type !== 'requires' ? ' dashed' : ''}`, 'data-idx': idx };
-      if (e.type === 'requires') attrs['marker-end'] = 'url(#ks-arrow)';
+      const attrs = { class: `ks-edge${e.type !== 'requires' ? ' dashed' : ''}${isProfile ? ' ks-edge-profile' : ''}`, 'data-idx': idx };
+      if (!isProfile && e.type === 'requires') attrs['marker-end'] = 'url(#ks-arrow)';
       gEdges.append(svgEl('path', attrs));
     });
 
     for (const n of nodes) {
       const st = STATUS_META[n.status] ?? STATUS_META.unseen;
-      const g = svgEl('g', { class: `ks-node ${st.cls}`, 'data-id': n.id });
+      const isQuiet = isProfile && n.status === 'unseen';
+      const dotR = isQuiet ? 4.6 : 6.5;
+      const ringR = isQuiet ? 10 : 12;
+      const g = svgEl('g', { class: `ks-node ${st.cls}${isQuiet ? ' ks-unseen-quiet' : ''}`, 'data-id': n.id });
       const hit = svgEl('circle', { r: 18, class: 'ks-hit' });
-      const ring = svgEl('circle', { r: 12, class: 'ks-focus-ring' });
-      const dot = svgEl('circle', { r: 6.5, class: 'ks-dot' });
-      const label = Object.assign(svgEl('text', { y: 22, 'text-anchor': 'middle', class: 'ks-label' }), { textContent: n.name });
+      const ring = svgEl('circle', { r: ringR, class: 'ks-focus-ring' });
+      const dot = svgEl('circle', { r: dotR, class: 'ks-dot' });
+      const label = Object.assign(svgEl('text', { y: isQuiet ? 18 : 22, 'text-anchor': 'middle', class: 'ks-label' }), { textContent: n.name });
       g.append(hit, ring, dot, label);
       g.addEventListener('pointerenter', () => { hoveredId = n.id; });
       g.addEventListener('pointerleave', () => { if (hoveredId === n.id) hoveredId = null; });
@@ -517,7 +627,7 @@ export function knownSetView(container, tab, ctx) {
     } else {
       const data = buildProfileGraphData(entries.filter(e => e.route?.concepts?.length));
       edges = data.edges;
-      const laid = layoutUniversalProfile(data.nodes, data.courses);
+      const laid = layoutUniversalProfile(data.nodes, edges, data.courses);
       nodes = laid.nodes; guides = laid.guides; worldBounds = laid.bounds; metaSpan.textContent = laid.meta;
     }
     renderHeader(); renderFilters(); buildSVG();
@@ -587,7 +697,18 @@ export function knownSetView(container, tab, ctx) {
         path.setAttribute('d', edgePath(a, b, isDag));
         const mf = filter === 'all' || a.status === filter || b.status === filter;
         const mc = !focusId || e.from === focusId || e.to === focusId;
-        path.setAttribute('opacity', mf && mc ? (focusId ? '0.7' : String(baseOp)) : '0.05');
+        if (isDag) {
+          path.setAttribute('opacity', mf && mc ? (focusId ? '0.72' : String(baseOp)) : '0.05');
+        } else {
+          const isQuietEdge = a.status === 'unseen' && b.status === 'unseen';
+          const hi = Boolean(focusId && mf && mc);
+          path.setAttribute('opacity', mf && mc ? (hi ? '0.82' : (isQuietEdge ? '0.09' : '0.22')) : '0.04');
+          path.setAttribute('stroke-width', hi ? '1.55' : (isQuietEdge ? '0.85' : '1'));
+          if (e.type === 'requires') {
+            if (hi) path.setAttribute('marker-end', b.status === 'unseen' ? 'url(#ks-arrow-sm)' : 'url(#ks-arrow)');
+            else path.removeAttribute('marker-end');
+          }
+        }
       });
 
       const nodeEls = gNodes.children;
@@ -600,6 +721,7 @@ export function knownSetView(container, tab, ctx) {
         g.setAttribute('opacity', mf && mc ? '1' : '0.16');
         const active = n.id === selectedId || n.id === hoveredId;
         g.classList.toggle('focused', active);
+        g.classList.toggle('neighbor-hi', Boolean(focusId && connected.has(n.id)));
       });
     }
     animId = requestAnimationFrame(tick);
