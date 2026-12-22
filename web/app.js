@@ -390,7 +390,7 @@ async function loadConversation(id){
   const editorTargets=[...new Set(cards.filter(c=>c.type==='route'&&['draft','proposal'].includes(c.target)).map(c=>c.target))];
   const editors=Object.fromEntries(await Promise.all(editorTargets.map(async target=>[target,await query({type:'editor.get',courseId:history.session.courseId,target}).catch(()=>null)])));
   if(detailsVersion.get(id)!==version||!sessions.has(id))return;
-  histories.set(id,{...history,cards,editors});sessions.set(id,history.session);const part=partials.get(id);if(part&&history.messages.some(m=>m.runId===part.runId&&m.role==='assistant'))partials.delete(id);updateConversation(id);
+  histories.set(id,{...history,cards,editors});sessions.set(id,history.session);const part=partials.get(id);if(part&&(part.done||history.messages.some(m=>m.runId===part.runId&&m.role==='assistant')))partials.delete(id);updateConversation(id);
 }
 async function refreshTasks(){const list=await query({type:'task.list'});for(const task of list)rememberTask(task);for(const id of panes.keys())updateConversation(id);if(ui.nav==='chat')renderLeft();}
 function refreshCatalog(){
@@ -413,7 +413,8 @@ function receive(event,replay=false){
   if(event.type==='run.started')partials.set(id,{runId:event.runId,text:''});
   if(event.type==='message.delta'){const previous=partials.get(id);partials.set(id,{runId:event.runId,text:(previous?.runId===event.runId?previous.text:'')+event.delta});}
   if(event.type==='message.completed')partials.set(id,{runId:event.runId,text:event.text,done:true});
-  if(event.type==='run.failed'||event.type==='run.completed'){const p=partials.get(id);if(p)p.done=true;}
+  if(event.type==='run.failed'){const p=partials.get(id);if(p&&(!event.runId||p.runId===event.runId))partials.delete(id);}
+  if(event.type==='run.completed'){const p=partials.get(id);if(p)p.done=true;}
   if(replay)return;
   if(event.type==='data.deleted'){removeLocal(event.courseId,id);refreshSoon();return;}
   if(event.type==='message.delta'){updateConversation(id);return;}
