@@ -379,14 +379,24 @@ export function knownSetView(container, tab, ctx) {
   let animId = null;
 
   const header = el('header', { class: 'content-head ks-head' });
-  const filterBar = el('div', { class: 'ks-filters' });
+  const track = el('div', { class: 'ks-track', role: 'tablist', 'aria-label': '知识图谱视图轨道' });
+  const trackWrap = el('div', { class: 'ks-track-wrap' }, track);
+  const legend = el('div', { class: 'ks-legend' });
+  const filterBar = el('div', { class: 'ks-subbar' }, trackWrap, legend);
   const stageWrap = el('div', { class: 'graph-stage ks-stage' });
   const svg = svgEl('svg', { class: 'ks-svg' });
   const defs = svgEl('defs');
-  const marker = svgEl('marker', { id: 'ks-arrow', viewBox: '0 0 10 10', refX: 18, refY: 5, markerWidth: 6, markerHeight: 6, orient: 'auto' });
-  marker.append(svgEl('path', { d: 'M 0 1 L 10 5 L 0 9 z', fill: 'currentColor', opacity: 0.6 }));
-  const markerSm = svgEl('marker', { id: 'ks-arrow-sm', viewBox: '0 0 10 10', refX: 14, refY: 5, markerWidth: 5.5, markerHeight: 5.5, orient: 'auto' });
-  markerSm.append(svgEl('path', { d: 'M 0 1 L 10 5 L 0 9 z', fill: 'currentColor', opacity: 0.6 }));
+  // Fixed userSpaceOnUse markers so arrow size & node-edge clearance stay crisp regardless of stroke-width
+  const marker = svgEl('marker', {
+    id: 'ks-arrow', viewBox: '0 0 10 10', markerUnits: 'userSpaceOnUse',
+    refX: 19.5, refY: 5, markerWidth: 10, markerHeight: 10, orient: 'auto',
+  });
+  marker.append(svgEl('path', { d: 'M 1 1.5 L 9.5 5 L 1 8.5 L 3.2 5 z', fill: 'currentColor', opacity: 0.92 }));
+  const markerSm = svgEl('marker', {
+    id: 'ks-arrow-sm', viewBox: '0 0 10 10', markerUnits: 'userSpaceOnUse',
+    refX: 17, refY: 5, markerWidth: 9, markerHeight: 9, orient: 'auto',
+  });
+  markerSm.append(svgEl('path', { d: 'M 1 1.5 L 9.5 5 L 1 8.5 L 3.2 5 z', fill: 'currentColor', opacity: 0.92 }));
   defs.append(marker, markerSm);
   const viewport = svgEl('g');
   const gGuides = svgEl('g');
@@ -413,6 +423,48 @@ export function knownSetView(container, tab, ctx) {
   );
 
   container.replaceChildren(header, filterBar, stageWrap, footer);
+
+  // Horizontal mouse drag-to-scroll & edge fade for the schematic node track
+  let trackDragging = false, trackDragged = false, trackStartX = 0, trackStartScroll = 0;
+  function updateTrackFade() {
+    const maxScroll = Math.max(0, track.scrollWidth - track.clientWidth);
+    trackWrap.classList.toggle('fade-left', track.scrollLeft > 4);
+    trackWrap.classList.toggle('fade-right', maxScroll > 4 && track.scrollLeft < maxScroll - 4);
+  }
+  track.addEventListener('scroll', updateTrackFade, { passive: true });
+  track.addEventListener('wheel', ev => {
+    if (track.scrollWidth <= track.clientWidth) return;
+    if (Math.abs(ev.deltaY) > Math.abs(ev.deltaX)) {
+      ev.preventDefault();
+      track.scrollLeft += ev.deltaY;
+      updateTrackFade();
+    }
+  }, { passive: false });
+  track.addEventListener('pointerdown', ev => {
+    if (ev.button !== 0 || track.scrollWidth <= track.clientWidth) return;
+    trackDragging = true; trackDragged = false;
+    trackStartX = ev.clientX; trackStartScroll = track.scrollLeft;
+    track.classList.add('dragging');
+  });
+  const onTrackMove = ev => {
+    if (!trackDragging) return;
+    const dx = ev.clientX - trackStartX;
+    if (Math.abs(dx) > 4) trackDragged = true;
+    if (trackDragged) {
+      track.scrollLeft = trackStartScroll - dx;
+      updateTrackFade();
+    }
+  };
+  const onTrackUp = () => {
+    if (!trackDragging) return;
+    trackDragging = false;
+    track.classList.remove('dragging');
+    if (trackDragged) setTimeout(() => { trackDragged = false; }, 0);
+  };
+  window.addEventListener('pointermove', onTrackMove);
+  window.addEventListener('pointerup', onTrackUp);
+  const trackResizeObs = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateTrackFade) : null;
+  trackResizeObs?.observe(track);
 
   function applyTransform() {
     viewport.setAttribute('transform', `translate(${view.x.toFixed(1)}, ${view.y.toFixed(1)}) scale(${view.k.toFixed(3)})`);
@@ -498,30 +550,64 @@ export function knownSetView(container, tab, ctx) {
   }
 
   function renderHeader() {
-    const coursePicker = mode === 'course'
-      ? el('select', { class: 'ks-course-select', 'aria-label': '选择教学', onchange: e => { selectedCourseId = e.target.value; rebuildGraph(); } },
-          entries.map(en => el('option', { value: en.course.id, selected: en.course.id === selectedCourseId }, en.course.title)),
-        )
-      : null;
+    const activeCourse = entries.find(e => e.course.id === selectedCourseId);
+    const titleText = mode === 'profile' ? '个人知识画像' : (activeCourse?.course.title || '教学概念图谱');
 
     header.replaceChildren(
       el('div', {},
         el('p', { class: 'eyebrow' }, 'Known Set'),
-        el('h2', {}, mode === 'course' ? '教学概念图谱' : '个人知识画像'),
+        el('h2', {}, titleText),
       ),
       el('div', { class: 'ks-controls tool-row' },
-        el('div', { class: 'ks-seg', role: 'tablist' },
-          el('button', { type: 'button', class: `ks-seg-btn${mode === 'course' ? ' active' : ''}`, onclick: () => { mode = 'course'; rebuildGraph(); } }, '按教学'),
-          el('button', { type: 'button', class: `ks-seg-btn${mode === 'profile' ? ' active' : ''}`, onclick: () => { mode = 'profile'; rebuildGraph(); } }, '个人画像'),
-        ),
-        coursePicker,
         mode === 'profile' ? buildUnseenLabelButton() : null,
         ib('retry', '刷新概念状态', () => void loadData()),
       ),
     );
   }
 
+  function makeTrackNode(label, active, isRoot, onSelect) {
+    const dotSvg = svgEl('svg', { viewBox: '0 0 16 16', width: 14, height: 14, class: 'ks-tn-ico', 'aria-hidden': 'true' });
+    dotSvg.append(
+      svgEl('circle', { cx: 8, cy: 8, r: 6, class: 'ks-tn-ring' }),
+      svgEl('circle', { cx: 8, cy: 8, r: active ? 3.5 : 3.2, class: 'ks-tn-dot' }),
+    );
+    return el('button', {
+      type: 'button',
+      role: 'tab',
+      'aria-selected': active ? 'true' : 'false',
+      class: `ks-track-node${active ? ' active' : ''}${isRoot ? ' root' : ''}`,
+      onclick: () => {
+        if (trackDragged) return;
+        onSelect();
+      },
+    }, dotSvg, el('span', {}, label));
+  }
+
+  function renderTrack() {
+    const prevScroll = track.scrollLeft;
+    const parts = [
+      makeTrackNode('个人画像', mode === 'profile', true, () => {
+        if (mode !== 'profile') { mode = 'profile'; rebuildGraph(); }
+      }),
+    ];
+    entries.forEach((en, idx) => {
+      parts.push(el('span', { class: `ks-track-line${idx === 0 ? ' root-gap' : ''}`, 'aria-hidden': 'true' }));
+      const isAct = mode === 'course' && selectedCourseId === en.course.id;
+      parts.push(makeTrackNode(en.course.title, isAct, false, () => {
+        if (mode !== 'course' || selectedCourseId !== en.course.id) {
+          mode = 'course';
+          selectedCourseId = en.course.id;
+          rebuildGraph();
+        }
+      }));
+    });
+    track.replaceChildren(...parts);
+    track.scrollLeft = prevScroll;
+    requestAnimationFrame(updateTrackFade);
+  }
+
   function renderFilters() {
+    renderTrack();
     const counts = { all: nodes.length, solid: 0, fragile: 0, regressed: 0, unseen: 0 };
     nodes.forEach(n => { if (counts[n.status] !== undefined) counts[n.status]++; });
     const items = [
@@ -531,11 +617,11 @@ export function knownSetView(container, tab, ctx) {
       ['regressed', '回退', counts.regressed, 'ks-regressed'],
       ['unseen', '未学', counts.unseen, 'ks-unseen'],
     ];
-    filterBar.replaceChildren(
+    legend.replaceChildren(
       ...items.map(([key, label, cnt, cls]) =>
         el('button', {
           type: 'button',
-          class: `ks-filter-pill${filter === key ? ' active' : ''}`,
+          class: `ks-legend-btn${filter === key ? ' active' : ''}`,
           onclick: () => { filter = key; renderFilters(); },
         },
           cls ? el('span', { class: `ks-dot-swatch ${cls}` }) : null,
@@ -769,5 +855,8 @@ export function knownSetView(container, tab, ctx) {
   return () => {
     disposed = true;
     if (animId) cancelAnimationFrame(animId);
+    window.removeEventListener('pointermove', onTrackMove);
+    window.removeEventListener('pointerup', onTrackUp);
+    trackResizeObs?.disconnect();
   };
 }
