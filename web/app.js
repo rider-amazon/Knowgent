@@ -88,34 +88,43 @@ function renderLeft(){
   const scroll=el('div',{class:'sidebar-scroll'}),scrollTop=left.querySelector('.sidebar-scroll')?.scrollTop??0;
   const sorted=[...courses.values()].reverse();
   for(const c of sorted){
-    const open=!ui.collapsed[c.id];const group=el('section',{class:`course-group${ui.course===c.id?' current':''}`});
+    const open=!ui.collapsed[c.id];const group=el('section',{class:`course-group${ui.course===c.id?' current':''}${open?' expanded':''}`});
     const courseSessions=[...sessions.values()].filter(s=>s.courseId===c.id),mains=courseSessions.filter(s=>s.role==='main').sort(recent);
-    const groupTitle=el('button',{class:'course-title',type:'button','aria-expanded':open?'true':'false',onclick:()=>{ui.collapsed[c.id]=open;selectCourse(c.id);}},icon(open?'down':'right',14),el('span',{},c.title));
-    group.append(el('div',{class:'course-row'},groupTitle,ib('more',`${c.title}：教学操作`,()=>courseActions(c),{class:'icon-button row-action'})));
-    if(open){
-      for(const s of mains){group.append(el('div',{class:'session-row'},sessionRow(s)));}
-      for(const s of courseSessions.filter(s=>s.role==='side'&&s.sourceRole==='main').sort(recent))group.append(sideRow(s));
-      const nodes=new Map();
-      for(const route of routeHistories.get(c.id)??[])for(const node of route.nodes)nodes.set(node.id,node);
-      for(const s of courseSessions.filter(s=>s.nodeId))if(!nodes.has(s.nodeId))nodes.set(s.nodeId,{id:s.nodeId,title:s.nodeTitle??s.nodeId});
-      const formalNodes=courseRoutes.get(c.id)?.nodes??[];
-      for(const node of formalNodes)nodes.set(node.id,node);
-      const members=node=>courseSessions.filter(s=>s.nodeId===node.id);
-      const nodeTime=node=>Math.max(0,...members(node).map(interactionTime));
-      for(const node of [...nodes.values()].filter(n=>members(n).length>0).sort((a,b)=>nodeTime(b)-nodeTime(a))){
-        const list=members(node).sort(recent),removed=!formalNodes.some(n=>n.id===node.id);
-        if(list.length===1&&list[0].role==='teacher'){
-          group.append(el('div',{class:'session-row nested'},sessionRow(list[0],node.title,removed)));
-          continue;
-        }
-        const groupId=`node:${c.id}:${node.id}`,expanded=!!ui.sources[groupId];
-        const title=el('button',{type:'button',class:'node-group-title','aria-expanded':expanded?'true':'false',onclick:()=>{ui.sources[groupId]=!expanded;renderLeft();save();}},icon(expanded?'down':'right',14),el('span',{class:removed?'removed-node-title':''},node.title));
-        const nodeGroup=el('section',{class:'node-group','aria-label':`节点组 ${node.title}`},title);
-        if(expanded)for(const s of list)nodeGroup.append(s.role==='side'?sideRow(s):el('div',{class:'session-row nested'},sessionRow(s)));
-        group.append(nodeGroup);
+    const groupTitle=el('button',{class:'course-title',type:'button','aria-expanded':open?'true':'false'},el('i',{class:'course-dot','aria-hidden':'true'}),el('span',{},c.title));
+    groupTitle.onclick=()=>{
+      const nextOpen=!!ui.collapsed[c.id];
+      ui.collapsed[c.id]=!nextOpen;ui.course=c.id;
+      group.classList.toggle('expanded',nextOpen);
+      groupTitle.setAttribute('aria-expanded',nextOpen?'true':'false');
+      for(const other of scroll.querySelectorAll('.course-group.current'))if(other!==group)other.classList.remove('current');
+      group.classList.add('current');
+      renderTabs();save();
+    };
+    const children=el('div',{class:'course-children'});
+    for(const s of mains){children.append(el('div',{class:'session-row'},sessionRow(s)));}
+    for(const s of courseSessions.filter(s=>s.role==='side'&&s.sourceRole==='main').sort(recent))children.append(sideRow(s));
+    const nodes=new Map();
+    for(const route of routeHistories.get(c.id)??[])for(const node of route.nodes)nodes.set(node.id,node);
+    for(const s of courseSessions.filter(s=>s.nodeId))if(!nodes.has(s.nodeId))nodes.set(s.nodeId,{id:s.nodeId,title:s.nodeTitle??s.nodeId});
+    const formalNodes=courseRoutes.get(c.id)?.nodes??[];
+    for(const node of formalNodes)nodes.set(node.id,node);
+    const members=node=>courseSessions.filter(s=>s.nodeId===node.id);
+    const nodeTime=node=>Math.max(0,...members(node).map(interactionTime));
+    for(const node of [...nodes.values()].filter(n=>members(n).length>0).sort((a,b)=>nodeTime(b)-nodeTime(a))){
+      const list=members(node).sort(recent),removed=!formalNodes.some(n=>n.id===node.id);
+      if(list.length===1&&list[0].role==='teacher'){
+        children.append(el('div',{class:'session-row nested'},sessionRow(list[0],node.title,removed)));
+        continue;
       }
-      if(!mains.length)group.append(el('button',{type:'button',class:'session-link open-main',onclick:act(async()=>openSession((await command({type:'session.open-main',courseId:c.id})).session))},icon('plus',14),'打开主教学'));
+      const groupId=`node:${c.id}:${node.id}`,expanded=!!ui.sources[groupId];
+      const title=el('button',{type:'button',class:'node-group-title','aria-expanded':expanded?'true':'false'},el('i',{class:'node-group-dot','aria-hidden':'true'}),el('span',{class:removed?'removed-node-title':''},node.title));
+      const nodeChildren=el('div',{class:'node-children'},...list.map(s=>s.role==='side'?sideRow(s):el('div',{class:'session-row nested'},sessionRow(s))));
+      const nodeGroup=el('section',{class:`node-group${expanded?' expanded':''}`,'aria-label':`节点组 ${node.title}`},title,el('div',{class:'node-children-wrap'},nodeChildren));
+      title.onclick=()=>{const next=!ui.sources[groupId];ui.sources[groupId]=next;nodeGroup.classList.toggle('expanded',next);title.setAttribute('aria-expanded',next?'true':'false');save();};
+      children.append(nodeGroup);
     }
+    if(!mains.length)children.append(el('button',{type:'button',class:'session-link open-main',onclick:act(async()=>openSession((await command({type:'session.open-main',courseId:c.id})).session))},icon('plus',14),'打开主教学'));
+    group.append(el('div',{class:'course-row'},groupTitle,ib('more',`${c.title}：教学操作`,()=>courseActions(c),{class:'icon-button row-action'})),el('div',{class:'course-children-wrap'},children));
     scroll.append(group);
   }
   if(!sorted.length)scroll.append(el('p',{class:'muted small empty-list'},connected?'还没有教学。从左侧加号开始。':'连接后显示本地教学。'));

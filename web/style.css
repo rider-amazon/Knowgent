@@ -134,3 +134,15 @@ dialog[open]::backdrop{backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4p
 @keyframes kgSlideUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 @keyframes kgSlideLeft{from{opacity:0;transform:translateX(14px)}to{opacity:1;transform:none}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
+
+/* Wave 3: Sidebar Option B (chevron-free course dot, hover-only actions, smooth grid collapse, no guide lines) */
+.course-dot,.node-group-dot{width:6px;height:6px;border-radius:50%;background:var(--faint);opacity:.48;flex:none;transition:background-color .18s var(--ease-out),opacity .18s var(--ease-out),box-shadow .18s var(--ease-out)}
+.course-title:hover .course-dot,.node-group-title:hover .node-group-dot{opacity:.8}
+.course-group.expanded>.course-row .course-dot,.node-group.expanded>.node-group-title .node-group-dot{background:var(--accent);opacity:1;box-shadow:0 0 0 3px var(--accent-soft)}
+.course-row .row-action,.session-row .row-action{opacity:0;transition:opacity .15s var(--ease-out),background-color .15s var(--ease-out),color .15s var(--ease-out),transform .12s var(--ease-out)}
+.course-row:hover .row-action,.course-row:focus-within .row-action,.session-row:hover .row-action,.session-row:focus-within .row-action{opacity:1}
+.course-children-wrap,.node-children-wrap{display:grid;grid-template-rows:0fr;opacity:0;transition:grid-template-rows .2s var(--ease-out),opacity .16s var(--ease-out)}
+.course-group.expanded>.course-children-wrap,.node-group.expanded>.node-children-wrap{grid-template-rows:1fr;opacity:1}
+.course-children,.node-children{overflow:hidden}
+.course-group.expanded>.course-children-wrap>.course-children{padding-bottom:2px}
+.session-row.nested{padding-left:20px}
