@@ -6,8 +6,9 @@ import { selectWorkspaceFolder } from './folder-picker.ts';
 import { ApplicationError } from '../application/errors.ts';
 import type { TeachingBackend } from '../application/backend.ts';
 
-export async function startBackendServer(backend:TeachingBackend,options:{port?:number;token?:string;selectFolder?:(initialPath:string)=>Promise<string|null>}={}) {
+export async function startBackendServer(backend:TeachingBackend,options:{port?:number;token?:string;requireToken?:boolean;selectFolder?:(initialPath:string)=>Promise<string|null>}={}) {
   const token=options.token??randomBytes(32).toString('base64url');
+  const requireToken=options.requireToken??true;
   const streams=new Set<import('node:http').ServerResponse>();let port=0,selectingFolder=false;
   const server=createServer(async(req,res)=>{
     res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Content-Security-Policy',"default-src 'none'; frame-ancestors 'none'");
@@ -21,8 +22,10 @@ export async function startBackendServer(backend:TeachingBackend,options:{port?:
       const asset=pageAsset(url.pathname);
       if(asset){try{const body=await readFile(asset.file);res.setHeader('Cache-Control',asset.cache);res.setHeader('Content-Security-Policy',pagePolicy);res.setHeader('Referrer-Policy','no-referrer');res.writeHead(200,{'Content-Type':asset.mime});res.end(req.method==='HEAD'?undefined:body);}catch{res.writeHead(404);res.end();}return;}
     }
-    const authorized=req.headers.authorization??'',expected=`Bearer ${token}`;
-    if(Buffer.byteLength(authorized)!==Buffer.byteLength(expected)||!timingSafeEqual(Buffer.from(authorized),Buffer.from(expected))){deny();return;}
+    if(requireToken){
+      const authorized=req.headers.authorization??'',expected=`Bearer ${token}`;
+      if(Buffer.byteLength(authorized)!==Buffer.byteLength(expected)||!timingSafeEqual(Buffer.from(authorized),Buffer.from(expected))){deny();return;}
+    }
     if(req.method==='GET'&&url.pathname==='/api/events'){
       const after=Number(url.searchParams.get('after')??0);if(!Number.isSafeInteger(after)||after<0){res.writeHead(400);res.end();return;}
       res.writeHead(200,{'Content-Type':'text/event-stream','Connection':'keep-alive'});streams.add(res);

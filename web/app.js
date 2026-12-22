@@ -444,7 +444,7 @@ async function stream(owner){
   while(!owner.signal.aborted){
     try{await consumeEvents(sequence,owner.signal,async(type,value)=>{
       if(type==='snapshot'){
-        const state=value.data;if(!state||state.instanceId!==instance){owner.abort();setConnection(false);showConnect();return;}
+        const state=value.data;if(!state||state.instanceId!==instance){owner.abort();setConnection(false);void connect(sessionStorage.getItem('teacher-local-token')??'').catch(()=>showConnect());return;}
         if(state.gap)partials.clear();for(const t of state.tasks)rememberTask(t);for(const event of state.events)receive(event,true);sequence=state.sequence;settingsTaskView?.();setConnection(true);await refreshCatalog();await refreshVisible();
       }else receive(value);
     });}catch(error){if(owner.signal.aborted)break;if(error.code==='AUTH'){setConnection(false);showConnect();break;}}
@@ -458,4 +458,4 @@ function showConnect(){
   const dlg=modal('连接本地服务',el('div',{class:'form-stack'},el('p',{class:'muted'},'请输入运行 npm run start:backend 的终端中显示的本进程令牌。后端重启后需要使用新令牌。'),field('本进程令牌',input),error),[connectButton]);
 }
 renderAll(true);app.setAttribute('aria-busy','false');
-const existing=sessionStorage.getItem('teacher-local-token');if(existing)void connect(existing).catch(()=>showConnect());else showConnect();
+const existing=sessionStorage.getItem('teacher-local-token')??'';void connect(existing).catch(()=>showConnect());
