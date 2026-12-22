@@ -132,4 +132,15 @@ describe('概念 Known Set', () => {
     expect(() => validateConceptOrder(ordered, [{ from: 'shared', to: 'skipped', type: 'requires' }])).toThrow(expect.objectContaining({ code: 'INVALID_ROUTE' }));
     expect(granularityWarnings(ordered, [{ from: 'shared', to: 'skipped', type: 'requires' }])[0]).toContain('时间倒挂');
   });
+
+  it('拒绝同一对概念之间叠加多条关系（禁止重边）', () => {
+    expect(() => validateConcepts(concepts, [
+      { from: 'skipped', to: 'shared', type: 'requires' },
+      { from: 'skipped', to: 'shared', type: 'contrasts' },
+    ], ['shared', 'skipped'])).toThrow(expect.objectContaining({ code: 'INVALID_ROUTE' }));
+    expect(() => validateConcepts(concepts, [
+      { from: 'skipped', to: 'shared', type: 'requires' },
+      { from: 'shared', to: 'skipped', type: 'contrasts' },
+    ], ['shared', 'skipped'])).toThrow(expect.objectContaining({ code: 'INVALID_ROUTE' }));
+  });
 });

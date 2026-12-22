@@ -31,6 +31,7 @@ export function validateConcepts(concepts: readonly ConceptDefinition[] = [], re
   if (missingNodeConcept) {
     throw new ApplicationError('INVALID_ROUTE', `节点 conceptIds 引用了未定义的概念 id：${missingNodeConcept}（请只引用 concepts 中定义的 id）。`);
   }
+  const seenPairs = new Map<string, ConceptRelation['type']>();
   for (const relation of relations) {
     if (relation.from === relation.to) {
       throw new ApplicationError('INVALID_ROUTE', `概念关系不能自环：${relation.from} -> ${relation.to}`);
@@ -41,6 +42,12 @@ export function validateConcepts(concepts: readonly ConceptDefinition[] = [], re
     if (!ids.has(relation.to)) {
       throw new ApplicationError('INVALID_ROUTE', `概念关系 to 引用了未定义的概念 id：${relation.to}（请勿填入节点 id，只引用 concepts 中的 id）。`);
     }
+    const pairKey = [relation.from, relation.to].sort().join('\0');
+    const prev = seenPairs.get(pairKey);
+    if (prev) {
+      throw new ApplicationError('INVALID_ROUTE', `同一对概念之间只允许一条主关系：${relation.from} 与 ${relation.to} 同时存在 ${prev} 和 ${relation.type}（已有 requires 时勿再叠 contrasts，请将 contrasts 留给非直接先修的易混概念）。`);
+    }
+    seenPairs.set(pairKey, relation.type);
   }
 }
 

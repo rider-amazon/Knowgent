@@ -66,12 +66,21 @@ function buildCourseGraphData(course, route, knownSet = [], reports = []) {
   });
 
   const valid = new Set(nodes.map(n => n.id));
-  const edges = relations
+  const rawEdges = relations
     .filter(r => valid.has(r.from) && valid.has(r.to) && r.from !== r.to)
     // Domain stores requires as (current -> prereq); visual arrow flows prereq -> current
     .map(r => (r.type === 'requires'
       ? { from: r.to, to: r.from, type: 'requires' }
       : { from: r.from, to: r.to, type: r.type }));
+  // Deduplicate parallel edges on the same concept pair (requires > extends > contrasts) for legacy drafts
+  const rank = { requires: 3, extends: 2, contrasts: 1 };
+  const byPair = new Map();
+  for (const e of rawEdges) {
+    const pk = [e.from, e.to].sort().join('\0');
+    const prev = byPair.get(pk);
+    if (!prev || (rank[e.type] ?? 0) > (rank[prev.type] ?? 0)) byPair.set(pk, e);
+  }
+  const edges = [...byPair.values()];
 
   return { nodes, edges };
 }
@@ -115,16 +124,16 @@ function buildProfileGraphData(courseEntries) {
   }
 
   const nodes = [...byKey.values()];
-  const seenEdge = new Set();
-  const edges = [];
+  const rank = { requires: 3, extends: 2, contrasts: 1 };
+  const byPair = new Map();
   for (const e of rawEdges) {
     const from = idRemap.get(e.fromKey), to = idRemap.get(e.toKey);
     if (!from || !to || from === to) continue;
-    const sig = `${from}->${to}:${e.type}`;
-    if (seenEdge.has(sig)) continue;
-    seenEdge.add(sig);
-    edges.push({ from, to, type: e.type });
+    const pk = [from, to].sort().join('\0');
+    const prev = byPair.get(pk);
+    if (!prev || (rank[e.type] ?? 0) > (rank[prev.type] ?? 0)) byPair.set(pk, { from, to, type: e.type });
   }
+  const edges = [...byPair.values()];
   const courses = [...new Set(nodes.map(n => n.course))];
   return { nodes, edges, courses };
 }
