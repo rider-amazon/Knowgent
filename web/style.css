@@ -78,8 +78,9 @@ dialog.teacher-create-dialog[open]{display:flex;flex-direction:column;width:min(
 .ks-cluster-ring{fill:var(--ink);opacity:.03;stroke:var(--border);stroke-width:1}.ks-cluster-label{fill:var(--muted);font-size:13px;font-weight:650;user-select:none;pointer-events:none}
 .ks-edge{fill:none;stroke:var(--ink);stroke-width:1.35}.ks-edge.dashed{stroke-dasharray:4 4}
 .ks-node{cursor:grab}.ks-node.dragging{cursor:grabbing}
-.ks-focus-ring{fill:none;stroke:var(--accent);stroke-width:1.5;opacity:0;transition:opacity .15s}.ks-node.focused .ks-focus-ring{opacity:.45}
-.ks-dot{stroke:var(--paper);stroke-width:1.8;transition:r .15s}
+.ks-hit{fill:transparent;stroke:none;pointer-events:all}
+.ks-focus-ring{fill:none;stroke:var(--accent);stroke-width:1.5;opacity:0;pointer-events:none;transition:opacity .15s}.ks-node.focused .ks-focus-ring{opacity:.45}
+.ks-dot{stroke:var(--paper);stroke-width:1.8;pointer-events:none;transition:transform .15s}
 .ks-node.ks-solid .ks-dot{fill:var(--accent)}.ks-node.ks-fragile .ks-dot{fill:var(--warn)}.ks-node.ks-regressed .ks-dot{fill:var(--danger)}
 .ks-node.ks-unseen .ks-dot{fill:var(--paper);stroke:var(--muted);stroke-width:1.8}.ks-node.ks-skipped .ks-dot{fill:var(--paper);stroke:var(--muted);stroke-width:1.6;stroke-dasharray:2 2}
 .ks-node.focused .ks-dot{transform:scale(1.22);transform-box:fill-box;transform-origin:center}

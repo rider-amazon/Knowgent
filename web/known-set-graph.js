@@ -206,30 +206,69 @@ function layoutUniversalDAG(rawNodes, rawEdges) {
 
 function layoutUniversalProfile(rawNodes, courses) {
   if (!rawNodes.length) return { nodes: [], guides: [], bounds: { minX: -200, maxX: 200, minY: -150, maxY: 150 }, meta: '暂无概念数据' };
-  const gridCols = Math.min(3, Math.max(1, Math.ceil(Math.sqrt(courses.length))));
-  const cellW = 350, cellH = 320;
-  const placed = [];
-  const guides = [];
-
-  courses.forEach((courseName, idx) => {
-    const gx = idx % gridCols, gy = Math.floor(idx / gridCols);
-    const cx = gx * cellW, cy = gy * cellH;
+  const clusters = courses.map(courseName => {
     const list = rawNodes.filter(n => n.course === courseName);
-    const r = Math.max(58, Math.min(110, 42 + list.length * 9));
-    guides.push({ type: 'cluster', cx, cy, r: r + 38, label: `${courseName} (${list.length})` });
-    list.forEach((n, i) => {
-      const angle = -Math.PI / 2 + (i / Math.max(1, list.length)) * Math.PI * 2;
-      const tx = cx + Math.cos(angle) * r;
-      const ty = cy + Math.sin(angle) * r;
-      placed.push({ ...n, tx, ty, x: tx, y: ty, vx: 0, vy: 0 });
-    });
+    // Distribute nodes into concentric rings guaranteeing >= 86px chord spacing between neighbors
+    const rings = [];
+    let remain = list.slice();
+    let ringIdx = 0;
+    while (remain.length) {
+      const r = ringIdx === 0
+        ? (list.length <= 1 ? 0 : Math.max(72, Math.min(115, (Math.min(remain.length, 8) * 86) / (2 * Math.PI))))
+        : rings[ringIdx - 1].r + 98;
+      const cap = r === 0 ? 1 : Math.max(6, Math.floor((2 * Math.PI * r) / 86));
+      // If remaining barely exceeds cap on first ring, split evenly across 2 rings
+      const take = remain.length <= cap ? remain.length : Math.min(cap, Math.ceil(remain.length / Math.ceil(remain.length / cap)));
+      rings.push({ r, items: remain.slice(0, take) });
+      remain = remain.slice(take);
+      ringIdx++;
+    }
+    const outerR = (rings.at(-1)?.r ?? 60) + 46;
+    return { courseName, list, rings, outerR };
   });
 
-  const xs = placed.map(n => n.tx), ys = placed.map(n => n.ty);
+  // Pack clusters into rows dynamically using each cluster's real outer radius
+  const gridCols = Math.min(3, Math.max(1, Math.ceil(Math.sqrt(clusters.length))));
+  const rows = [];
+  for (let i = 0; i < clusters.length; i += gridCols) rows.push(clusters.slice(i, i + gridCols));
+
+  const placed = [];
+  const guides = [];
+  const gap = 76;
+  let curY = 0;
+
+  rows.forEach((row, rIdx) => {
+    const rowMaxR = Math.max(...row.map(c => c.outerR));
+    if (rIdx > 0) curY += rowMaxR + gap;
+    let curX = 0;
+    const rowWidth = row.reduce((s, c, idx) => s + c.outerR * 2 + (idx ? gap : 0), 0);
+    curX = -rowWidth / 2;
+    row.forEach((cl, cIdx) => {
+      const cx = curX + cl.outerR;
+      const cy = curY;
+      curX += cl.outerR * 2 + gap;
+      guides.push({ type: 'cluster', cx, cy, r: cl.outerR, label: `${cl.courseName} (${cl.list.length})` });
+      cl.rings.forEach((ring, ri) => {
+        const offset = ri % 2 === 1 ? Math.PI / Math.max(1, ring.items.length) : 0;
+        ring.items.forEach((n, i) => {
+          const angle = -Math.PI / 2 + offset + (i / Math.max(1, ring.items.length)) * Math.PI * 2;
+          const tx = cx + Math.cos(angle) * ring.r;
+          const ty = cy + Math.sin(angle) * ring.r;
+          placed.push({ ...n, tx, ty, x: tx, y: ty, vx: 0, vy: 0 });
+        });
+      });
+    });
+    curY += rowMaxR;
+  });
+
+  const minX = Math.min(...guides.map(g => g.cx - g.r)) - 40;
+  const maxX = Math.max(...guides.map(g => g.cx + g.r)) + 40;
+  const minY = Math.min(...guides.map(g => g.cy - g.r)) - 50;
+  const maxY = Math.max(...guides.map(g => g.cy + g.r)) + 40;
   return {
     nodes: placed,
     guides,
-    bounds: { minX: Math.min(...xs) - 110, maxX: Math.max(...xs) + 110, minY: Math.min(...ys) - 95, maxY: Math.max(...ys) + 85 },
+    bounds: { minX, maxX, minY, maxY },
     meta: `${courses.length} 门教学 · ${placed.length} 个概念（同名自动合并取最新状态）`,
   };
 }
@@ -441,10 +480,11 @@ export function knownSetView(container, tab, ctx) {
     for (const n of nodes) {
       const st = STATUS_META[n.status] ?? STATUS_META.unseen;
       const g = svgEl('g', { class: `ks-node ${st.cls}`, 'data-id': n.id });
+      const hit = svgEl('circle', { r: 18, class: 'ks-hit' });
       const ring = svgEl('circle', { r: 12, class: 'ks-focus-ring' });
       const dot = svgEl('circle', { r: 6.5, class: 'ks-dot' });
       const label = Object.assign(svgEl('text', { y: 22, 'text-anchor': 'middle', class: 'ks-label' }), { textContent: n.name });
-      g.append(ring, dot, label);
+      g.append(hit, ring, dot, label);
       g.addEventListener('pointerenter', () => { hoveredId = n.id; });
       g.addEventListener('pointerleave', () => { if (hoveredId === n.id) hoveredId = null; });
       g.addEventListener('pointerdown', ev => {
