@@ -24,7 +24,7 @@
   --theme-chart-3: oklch(0.7200 0 0);
   --theme-chart-4: oklch(0.9200 0 0);
   --theme-chart-5: oklch(0.5600 0 0);
-  --theme-sidebar: oklch(0.9680 0 0);
+  --theme-sidebar: oklch(0.9900 0 0);
   --theme-sidebar-foreground: oklch(0 0 0);
   --theme-sidebar-primary: oklch(0 0 0);
   --theme-sidebar-primary-foreground: oklch(1 0 0);
@@ -219,7 +219,7 @@
   --theme-chart-3: oklch(0.9310 0 0);
   --theme-chart-4: oklch(0.9367 0.0523 75.5009);
   --theme-chart-5: oklch(0.4338 0.0437 41.6746);
-  --theme-sidebar: oklch(0.9580 0.0080 75);
+  --theme-sidebar: oklch(0.9881 0 0);
   --theme-sidebar-foreground: oklch(0.2645 0 0);
   --theme-sidebar-primary: oklch(0.3250 0 0);
   --theme-sidebar-primary-foreground: oklch(0.9881 0 0);
