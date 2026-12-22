@@ -16,6 +16,7 @@ const paths={
   pin:'m9 3 6 0-1 6 4 4v2H6v-2l4-4z M12 15v7',
   plus:'M12 5v14M5 12h14', chat:'M4 4h16v12H9l-5 4z M8 8h8m-8 4h5',
   files:'M3 6h7l2 2h9v11H3z', graph:'M5 6h4v4H5zm10 8h4v4h-4z M9 8h4v8h2',
+  knownset:'M6 12a2 2 0 1 0 0 .01M18 6a2 2 0 1 0 0 .01M18 18a2 2 0 1 0 0 .01M12 12a2 2 0 1 0 0 .01M8 12h2M13.8 10.8l2.5-3.4M13.8 13.2l2.5 3.4',
   gear:'M9 3h6l1 3 3 1 2 4-2 3v3l-4 3-3-1-3 1-4-3v-3l-2-3 2-4 3-1z M15 12a3 3 0 1 0-6 0 3 3 0 1 0 6 0',
   close:'m6 6 12 12M18 6 6 18', more:'M5 12h1m5 0h1m5 0h1', down:'m6 9 6 6 6-6', right:'m9 6 6 6-6 6', up:'m6 12 6-6 6 6m-6-6v13',
   panel:'M3 4h18v16H3z M15 4v16', left:'M3 4h18v16H3z M9 4v16',

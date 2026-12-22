@@ -3,6 +3,7 @@ import { query,command,setToken,consumeEvents,selectWorkspaceFolder } from './ap
 import { el,icon,ib,btn,badge,field,modal,confirmAction,notice,act,contextMenu } from './dom.js';
 import { markdown,bytes,pdfPreview,conceptBadges } from './content.js';
 import { routeView,openProposalDecision } from './canvas.js';
+import { knownSetView } from './known-set-graph.js';
 
 const read=(key,fallback)=>{try{return JSON.parse(localStorage.getItem(key))??fallback;}catch{return fallback;}};
 const store=(key,value)=>{try{localStorage.setItem(key,JSON.stringify(value));}catch{/* storage can be disabled */}};
@@ -73,7 +74,7 @@ function taskStatus(id){const list=taskFor(id);return list.find(t=>t.status==='r
 function setNav(nav){ui.nav=nav;if(narrow.matches){ui.narrowLeft=true;ui.narrowSide=false;}else ui.leftOpen=true;renderRail();renderLeft();renderShell();save();}
 function renderRail(){
   const nav=(glyph,label,active,fn)=>ib(glyph,label,fn,{class:`rail-button${active?' active':''}`,'aria-pressed':active?'true':'false'});
-  rail.replaceChildren(el('div',{class:'rail-brand',title:'Knowgent'},icon('logo',36)),ib('plus','新建教学',act(createTeaching),{class:'rail-button create'}),el('div',{class:'rail-divider'}),nav('chat','教学会话',ui.nav==='chat',()=>setNav('chat')),nav('files','工作区文件',ui.nav==='files',()=>setNav('files')),nav('graph','教学节点图',activeTab()?.type==='route',()=>ui.course?openRoute(ui.course,'formal'):notice('先从左侧选择一项教学。')),el('div',{class:'rail-spacer'}),nav('gear','设置',false,act(showSettings)));
+  rail.replaceChildren(el('div',{class:'rail-brand',title:'Knowgent'},icon('logo',36)),ib('plus','新建教学',act(createTeaching),{class:'rail-button create'}),el('div',{class:'rail-divider'}),nav('chat','教学会话',ui.nav==='chat',()=>setNav('chat')),nav('files','工作区文件',ui.nav==='files',()=>setNav('files')),nav('graph','教学节点图',activeTab()?.type==='route',()=>ui.course?openRoute(ui.course,'formal'):notice('先从左侧选择一项教学。')),nav('knownset','概念图谱（Known Set）',activeTab()?.type==='knownset',()=>openKnownSet(ui.course)),el('div',{class:'rail-spacer'}),nav('gear','设置',false,act(showSettings)));
 }
 function selectCourse(id){ui.course=id;renderLeft();renderTabs();save();}
 function renderLeft(){
@@ -145,7 +146,7 @@ async function deleteSession(s){
   if(!await confirmAction('删除对话？',`删除「${name(s)}」的完整聊天历史并停止相关任务。已提交报告、报告证据、路线、学习状态及已派生的侧聊保留。报告仍在审查中时无法删除。`,'删除对话','danger'))return;
   await command({type:'session.delete',sessionId:s.id,confirm:true});removeLocal(s.courseId,s.id);await refreshCatalog();notice('对话已删除，报告和学习结果保留。');
 }
-function courseActions(c){const dlg=modal(c.title,el('div',{class:'action-list'},btn('查看节点图',()=>{dlg.close();openRoute(c.id,'formal');}),btn('查看课程文件',()=>{dlg.close();ui.course=c.id;setNav('files');}),btn('删除整个教学',act(async()=>{dlg.close();if(!await confirmAction('永久删除教学？',`将删除「${c.title}」的会话、报告和学习记录，不会删除工作区原始文件。`,'永久删除','danger'))return;await command({type:'teaching.delete',courseId:c.id,confirm:true});removeLocal(c.id);await refreshCatalog();notice('教学已删除');}),'danger')));}
+function courseActions(c){const dlg=modal(c.title,el('div',{class:'action-list'},btn('查看节点图',()=>{dlg.close();openRoute(c.id,'formal');}),btn('查看概念图谱',()=>{dlg.close();openKnownSet(c.id,'course');}),btn('查看课程文件',()=>{dlg.close();ui.course=c.id;setNav('files');}),btn('删除整个教学',act(async()=>{dlg.close();if(!await confirmAction('永久删除教学？',`将删除「${c.title}」的会话、报告和学习记录，不会删除工作区原始文件。`,'永久删除','danger'))return;await command({type:'teaching.delete',courseId:c.id,confirm:true});removeLocal(c.id);await refreshCatalog();notice('教学已删除');}),'danger')));}
 function removeLocal(courseId,sessionId){
   const ids=new Set(sessionId?[sessionId]:[...sessions.values()].filter(s=>s.courseId===courseId).map(s=>s.id));
   for(const id of ids){sessions.delete(id);histories.delete(id);partials.delete(id);panes.delete(id);delete ui.drafts[id];delete ui.sent?.[id];delete ui.sources[id];}
@@ -169,21 +170,23 @@ async function createTeaching(){
   const workspace=courses.get(ui.course)?.workspace;if(workspace)await browse(workspace).catch(error=>notice(error.message,true));else folders.append(el('p',{class:'muted small'},'点击「选择文件夹」打开系统窗口，也可输入路径后点击「浏览路径」。'));
 }
 function repairTabs(){if(!ui.tabs.some(t=>t.type==='session'))ui.tabs.unshift({id:'slot-0',type:'session',sessionId:null});if(!ui.tabs.some(t=>t.id===ui.slot&&t.type==='session'))ui.slot=ui.tabs.find(t=>t.type==='session').id;if(!ui.tabs.some(t=>t.id===ui.active))ui.active=ui.slot;}
-function selectTab(id){const tab=ui.tabs.find(t=>t.id===id);if(!tab)return;ui.active=id;if(tab.type==='session'){ui.slot=id;const s=sessions.get(tab.sessionId);if(s){ui.course=s.courseId;void loadConversation(s.id).catch(e=>notice(e.message,true));}}else ui.course=tab.courseId;renderAll(true);save();}
+function selectTab(id){const tab=ui.tabs.find(t=>t.id===id);if(!tab)return;ui.active=id;if(tab.type==='session'){ui.slot=id;const s=sessions.get(tab.sessionId);if(s){ui.course=s.courseId;void loadConversation(s.id).catch(e=>notice(e.message,true));}}else if(tab.courseId)ui.course=tab.courseId;renderAll(true);save();}
 function openSession(s){sessions.set(s.id,s);repairTabs();let tab=ui.tabs.find(t=>t.sessionId===s.id);if(!tab){tab=ui.tabs.find(t=>t.id===ui.slot);tab.sessionId=s.id;}selectTab(tab.id);}
 function openRoute(courseId,target){const id=`route:${courseId}:${target}`;if(!ui.tabs.some(t=>t.id===id))ui.tabs.push({id,type:'route',courseId,target});selectTab(id);}
+function openKnownSet(courseId=null,mode='course'){const id='knownset:main';let tab=ui.tabs.find(t=>t.id===id);if(!tab){tab={id,type:'knownset',courseId:courseId||ui.course||null,mode};ui.tabs.push(tab);}else{if(courseId)tab.courseId=courseId;if(mode)tab.mode=mode;}renderedTab='';selectTab(id);}
 function openSide(s){if(!(narrow.matches?ui.narrowSide:ui.sideOpen))ui.sideMode='normal';sessions.set(s.id,s);if(!ui.side.includes(s.id))ui.side.push(s.id);ui.sideActive=s.id;ui.sideOpen=true;ui.narrowSide=true;if(narrow.matches)ui.narrowLeft=false;if(s.nodeId)ui.sources[`node:${s.courseId}:${s.nodeId}`]=true;renderSide();renderLeft();renderShell();save();void loadConversation(s.id).catch(e=>notice(e.message,true));}
 function closeSide(id){ui.side=ui.side.filter(x=>x!==id);if(ui.sideActive===id)ui.sideActive=ui.side.at(-1)??null;renderSide();save();}
 function closeTab(id){ui.tabs=ui.tabs.filter(t=>t.id!==id);repairTabs();selectTab(ui.active);}
-const tabTitle=t=>t.type==='session'?(t.sessionId?name(sessions.get(t.sessionId)):'新会话'):t.type==='file'?t.path.split(/[\\/]/).at(-1):t.target==='formal'?'正式路线':t.target==='proposal'?'修订提案':'路线草案';
+const tabTitle=t=>t.type==='session'?(t.sessionId?name(sessions.get(t.sessionId)):'新会话'):t.type==='knownset'?'概念图谱':t.type==='file'?t.path.split(/[\\/]/).at(-1):t.target==='formal'?'正式路线':t.target==='proposal'?'修订提案':'路线草案';
 function tabItem(label,glyph,active,select,close){return el('div',{class:`tab${active?' selected':''}`},el('button',{type:'button',class:'tab-label',role:'tab','aria-selected':active?'true':'false',onclick:select,title:label},icon(glyph,15),el('span',{},label)),ib('close',`关闭标签：${label}`,close,{class:'icon-button tab-close'}));}
-function renderTabs(){tabsEl.replaceChildren(...ui.tabs.map(t=>tabItem(tabTitle(t),t.type==='session'?'chat':t.type==='route'?'graph':'file',t.id===ui.active,()=>selectTab(t.id),()=>closeTab(t.id))),ib('plus','新增会话标签槽',()=>{const id=`slot-${crypto.randomUUID()}`;ui.tabs.push({id,type:'session',sessionId:null});selectTab(id);},{class:'icon-button tab-add'}));}
+function renderTabs(){tabsEl.replaceChildren(...ui.tabs.map(t=>tabItem(tabTitle(t),t.type==='session'?'chat':t.type==='route'?'graph':t.type==='knownset'?'knownset':'file',t.id===ui.active,()=>selectTab(t.id),()=>closeTab(t.id))),ib('plus','新增会话标签槽',()=>{const id=`slot-${crypto.randomUUID()}`;ui.tabs.push({id,type:'session',sessionId:null});selectTab(id);},{class:'icon-button tab-add'}));}
 function emptyState(title,description,actions=[]){return el('div',{class:'empty-state'},el('div',{class:'empty-mark'},icon('logo',62)),el('p',{class:'eyebrow'},'Knowgent'),el('h1',{},title),el('p',{},description),el('div',{class:'empty-actions'},actions));}
 function renderAll(force=false){renderRail();renderLeft();renderTabs();renderMain(force);renderSide();renderShell();}
 function renderMain(force=false){
   const tab=activeTab(), identity=`${tab?.id}:${tab?.sessionId??''}`;
   if(!force&&renderedTab===identity)return;renderedTab=identity;graphCleanup?.();previewCleanup?.();graphCleanup=previewCleanup=undefined;body.replaceChildren();
   if(tab?.type==='route'){graphCleanup=routeView(body,tab,{name:courses.get(tab.courseId)?.title,openSession,startTeacher,refresh:async()=>{await refreshCatalog();for(const s of sessions.values())if(s.courseId===tab.courseId&&s.role==='main'&&histories.has(s.id))void loadConversation(s.id).catch(()=>{});},confirm:confirmAction});return;}
+  if(tab?.type==='knownset'){graphCleanup=knownSetView(body,tab,{currentCourseId:ui.course,getCourses:()=>[...courses.values()].reverse()});return;}
   if(tab?.type==='file'){previewCleanup=renderPreview(body,tab);return;}
   const s=sessions.get(tab?.sessionId);
   if(s){body.append(conversation(s));return;}
@@ -405,7 +408,7 @@ function refreshCatalog(){
     for(const id of sessions.keys())if(!seen.has(id))sessions.delete(id);
     if(!courses.has(ui.course))ui.course=null;
     for(const t of ui.tabs)if(t.sessionId&&!sessions.has(t.sessionId))t.sessionId=null;
-    ui.tabs=ui.tabs.filter(t=>t.type==='session'||courses.has(t.courseId));ui.side=ui.side.filter(id=>sessions.has(id));if(!ui.side.includes(ui.sideActive))ui.sideActive=ui.side.at(-1)??null;repairTabs();
+    ui.tabs=ui.tabs.filter(t=>t.type==='session'||t.type==='knownset'||courses.has(t.courseId));ui.side=ui.side.filter(id=>sessions.has(id));if(!ui.side.includes(ui.sideActive))ui.sideActive=ui.side.at(-1)??null;repairTabs();
     renderRail();renderTabs();if(ui.nav==='chat'||!left.childNodes.length)renderLeft();for(const id of panes.keys())updateConversation(id);save();
   });return refreshChain;
 }

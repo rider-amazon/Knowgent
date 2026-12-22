@@ -1,0 +1,615 @@
+import { query } from './api.js';
+import { el, ib, icon } from './dom.js';
+
+const NS = 'http://www.w3.org/2000/svg';
+const STATUS_META = {
+  solid:     { label: '稳固', cls: 'ks-solid' },
+  fragile:   { label: '薄弱', cls: 'ks-fragile' },
+  regressed: { label: '回退', cls: 'ks-regressed' },
+  skipped:   { label: '跳过', cls: 'ks-skipped' },
+  unseen:    { label: '未学', cls: 'ks-unseen' },
+};
+
+function svgEl(tag, attrs = {}) {
+  const node = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+  return node;
+}
+
+function latestConceptEvidence(reports = [], conceptId) {
+  const merged = reports
+    .filter(r => r.status === 'merged')
+    .slice()
+    .sort((a, b) => Date.parse(a.createdAt || 0) - Date.parse(b.createdAt || 0));
+  let hit = null;
+  for (const r of merged) {
+    const list = r.payload?.conceptAssessments ?? [];
+    for (const item of list) {
+      if (item.conceptId === conceptId && item.outcome !== 'not_tested') {
+        hit = {
+          note: item.note || '',
+          quote: item.evidence?.[0]?.quote || '',
+          createdAt: Date.parse(r.createdAt || 0) || 0,
+        };
+      }
+    }
+  }
+  return hit;
+}
+
+function buildCourseGraphData(course, route, knownSet = [], reports = []) {
+  const concepts = route?.concepts ?? [];
+  const relations = route?.conceptRelations ?? [];
+  const nodesDef = route?.nodes ?? [];
+  const knownMap = new Map(knownSet.map(k => [k.conceptId, k]));
+
+  const nodes = concepts.map((c, idx) => {
+    const firstNodeIdx = nodesDef.findIndex(n => (n.conceptIds ?? []).includes(c.id));
+    const nodeIdx = firstNodeIdx >= 0 ? firstNodeIdx : idx;
+    const nodeTitle = firstNodeIdx >= 0 ? `第 ${firstNodeIdx + 1} 节 · ${nodesDef[firstNodeIdx].title}` : '课程概念';
+    const ks = knownMap.get(c.id);
+    const status = ks?.status ?? 'unseen';
+    const ev = latestConceptEvidence(reports, c.id);
+    return {
+      id: c.id,
+      name: c.name,
+      scopeNote: c.scopeNote || '',
+      nodeIndex: nodeIdx,
+      nodeTitle,
+      course: course.title,
+      courseId: course.id,
+      status,
+      note: ev?.note || c.scopeNote || (status === 'unseen' ? '尚未学习该概念。' : `当前状态：${STATUS_META[status]?.label ?? status}`),
+      quote: ev?.quote || '',
+      updatedAt: ev?.createdAt ?? 0,
+    };
+  });
+
+  const valid = new Set(nodes.map(n => n.id));
+  const edges = relations
+    .filter(r => valid.has(r.from) && valid.has(r.to) && r.from !== r.to)
+    // Domain stores requires as (current -> prereq); visual arrow flows prereq -> current
+    .map(r => (r.type === 'requires'
+      ? { from: r.to, to: r.from, type: 'requires' }
+      : { from: r.from, to: r.to, type: r.type }));
+
+  return { nodes, edges };
+}
+
+function buildProfileGraphData(courseEntries) {
+  // Merge same-name concepts across courses, strictly keeping the latest merged report status
+  const byKey = new Map();
+  const idRemap = new Map(); // `${courseId}:${conceptId}` -> merged node id
+  const rawEdges = [];
+
+  for (const entry of courseEntries) {
+    const { nodes, edges } = buildCourseGraphData(entry.course, entry.route, entry.knownSet, entry.reports);
+    for (const n of nodes) {
+      const key = n.name.trim().toLowerCase();
+      const fullKey = `${n.courseId}:${n.id}`;
+      const existing = byKey.get(key);
+      if (!existing) {
+        const mergedId = `p:${key}`;
+        byKey.set(key, { ...n, id: mergedId, courses: [n.course] });
+        idRemap.set(fullKey, mergedId);
+      } else {
+        idRemap.set(fullKey, existing.id);
+        if (!existing.courses.includes(n.course)) existing.courses.push(n.course);
+        const existingRank = existing.status === 'unseen' ? -1 : existing.updatedAt;
+        const incomingRank = n.status === 'unseen' ? -1 : n.updatedAt;
+        if (incomingRank > existingRank || (incomingRank === existingRank && existing.status === 'unseen' && n.status !== 'unseen')) {
+          Object.assign(existing, {
+            status: n.status,
+            note: n.note,
+            quote: n.quote,
+            updatedAt: n.updatedAt,
+            course: n.course,
+            nodeTitle: n.nodeTitle,
+          });
+        }
+      }
+    }
+    for (const e of edges) {
+      rawEdges.push({ fromKey: `${entry.course.id}:${e.from}`, toKey: `${entry.course.id}:${e.to}`, type: e.type });
+    }
+  }
+
+  const nodes = [...byKey.values()];
+  const seenEdge = new Set();
+  const edges = [];
+  for (const e of rawEdges) {
+    const from = idRemap.get(e.fromKey), to = idRemap.get(e.toKey);
+    if (!from || !to || from === to) continue;
+    const sig = `${from}->${to}:${e.type}`;
+    if (seenEdge.has(sig)) continue;
+    seenEdge.add(sig);
+    edges.push({ from, to, type: e.type });
+  }
+  const courses = [...new Set(nodes.map(n => n.course))];
+  return { nodes, edges, courses };
+}
+
+function layoutUniversalDAG(rawNodes, rawEdges) {
+  if (!rawNodes.length) return { nodes: [], guides: [], bounds: { minX: -200, maxX: 200, minY: -150, maxY: 150 }, meta: '暂无概念数据' };
+  const ids = new Set(rawNodes.map(n => n.id));
+  const reqParents = Object.fromEntries(rawNodes.map(n => [n.id, []]));
+  const reqDegree = Object.fromEntries(rawNodes.map(n => [n.id, 0]));
+  for (const e of rawEdges) {
+    if (e.type === 'requires' && ids.has(e.from) && ids.has(e.to)) {
+      reqParents[e.to].push(e.from);
+      reqDegree[e.from]++;
+      reqDegree[e.to]++;
+    }
+  }
+
+  const hasAnyReq = rawEdges.some(e => e.type === 'requires');
+  const depth = {};
+  const visiting = new Set();
+  const getDepth = (id) => {
+    if (depth[id] !== undefined) return depth[id];
+    if (visiting.has(id)) return 0;
+    visiting.add(id);
+    const ps = reqParents[id];
+    depth[id] = ps.length ? Math.max(...ps.map(getDepth)) + 1 : 0;
+    visiting.delete(id);
+    return depth[id];
+  };
+
+  if (!hasAnyReq) {
+    const colsCount = Math.min(5, Math.max(2, Math.ceil(Math.sqrt(rawNodes.length * 1.4))));
+    const perCol = Math.max(1, Math.ceil(rawNodes.length / colsCount));
+    rawNodes.forEach((n, idx) => { depth[n.id] = Math.floor(idx / perCol); });
+  } else {
+    rawNodes.forEach(n => { if (reqDegree[n.id] > 0) getDepth(n.id); });
+    const maxConn = Math.max(1, ...Object.values(depth));
+    const maxNodeIdx = Math.max(1, ...rawNodes.map(n => n.nodeIndex ?? 0));
+    rawNodes.forEach(n => {
+      if (depth[n.id] === undefined) depth[n.id] = Math.round(((n.nodeIndex ?? 0) / maxNodeIdx) * maxConn);
+    });
+  }
+
+  const maxCol = Math.max(0, ...Object.values(depth));
+  const cols = Array.from({ length: maxCol + 1 }, () => []);
+  rawNodes.forEach((n, idx) => cols[depth[n.id]].push({ ...n, col: depth[n.id], _idx: idx }));
+
+  const colGap = 210, rowGap = 94, posY = {};
+  const placeCol = (colArr, c) => {
+    const startY = -((colArr.length - 1) * rowGap) / 2;
+    colArr.forEach((n, idx) => {
+      n.tx = c * colGap;
+      n.ty = startY + idx * rowGap;
+      posY[n.id] = n.ty;
+    });
+  };
+  cols[0].sort((a, b) => (a.nodeIndex - b.nodeIndex) || (a._idx - b._idx));
+  placeCol(cols[0], 0);
+  for (let c = 1; c <= maxCol; c++) {
+    cols[c].sort((a, b) => {
+      const pA = reqParents[a.id], pB = reqParents[b.id];
+      const avgA = pA.length ? pA.reduce((s, p) => s + (posY[p] ?? 0), 0) / pA.length : a.nodeIndex * 30;
+      const avgB = pB.length ? pB.reduce((s, p) => s + (posY[p] ?? 0), 0) / pB.length : b.nodeIndex * 30;
+      return avgA - avgB || a.nodeIndex - b.nodeIndex;
+    });
+    placeCol(cols[c], c);
+  }
+
+  const placed = cols.flat().map(n => ({ ...n, x: n.tx, y: n.ty, vx: 0, vy: 0 }));
+  const xs = placed.map(n => n.tx), ys = placed.map(n => n.ty);
+  const minY = Math.min(...ys) - 65, maxY = Math.max(...ys) + 65;
+  return {
+    nodes: placed,
+    guides: cols.map((_, c) => ({ type: 'col', x: c * colGap, y1: minY + 18, y2: maxY - 12, label: hasAnyReq ? `L${c + 1}` : `阶段 ${c + 1}` })),
+    bounds: { minX: Math.min(...xs) - 95, maxX: Math.max(...xs) + 95, minY: minY - 25, maxY: maxY + 25 },
+    meta: `${placed.length} 个概念 · ${rawEdges.length} 条关系 · ${maxCol + 1} 层`,
+  };
+}
+
+function layoutUniversalProfile(rawNodes, courses) {
+  if (!rawNodes.length) return { nodes: [], guides: [], bounds: { minX: -200, maxX: 200, minY: -150, maxY: 150 }, meta: '暂无概念数据' };
+  const gridCols = Math.min(3, Math.max(1, Math.ceil(Math.sqrt(courses.length))));
+  const cellW = 350, cellH = 320;
+  const placed = [];
+  const guides = [];
+
+  courses.forEach((courseName, idx) => {
+    const gx = idx % gridCols, gy = Math.floor(idx / gridCols);
+    const cx = gx * cellW, cy = gy * cellH;
+    const list = rawNodes.filter(n => n.course === courseName);
+    const r = Math.max(58, Math.min(110, 42 + list.length * 9));
+    guides.push({ type: 'cluster', cx, cy, r: r + 38, label: `${courseName} (${list.length})` });
+    list.forEach((n, i) => {
+      const angle = -Math.PI / 2 + (i / Math.max(1, list.length)) * Math.PI * 2;
+      const tx = cx + Math.cos(angle) * r;
+      const ty = cy + Math.sin(angle) * r;
+      placed.push({ ...n, tx, ty, x: tx, y: ty, vx: 0, vy: 0 });
+    });
+  });
+
+  const xs = placed.map(n => n.tx), ys = placed.map(n => n.ty);
+  return {
+    nodes: placed,
+    guides,
+    bounds: { minX: Math.min(...xs) - 110, maxX: Math.max(...xs) + 110, minY: Math.min(...ys) - 95, maxY: Math.max(...ys) + 85 },
+    meta: `${courses.length} 门教学 · ${placed.length} 个概念（同名自动合并取最新状态）`,
+  };
+}
+
+function edgePath(a, b, isDag) {
+  if (!isDag) {
+    const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2 - 14;
+    return `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} Q ${mx.toFixed(1)} ${my.toFixed(1)}, ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
+  }
+  const colSpan = Math.abs((b.col ?? 0) - (a.col ?? 0));
+  if (colSpan === 0) {
+    const bend = Math.min(60, 30 + Math.abs(b.y - a.y) * 0.25);
+    const mx = Math.max(a.x, b.x) + bend, my = (a.y + b.y) / 2;
+    return `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} Q ${mx.toFixed(1)} ${my.toFixed(1)}, ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
+  }
+  if (colSpan > 1) {
+    const dir = (a.y + b.y) >= 0 ? 1 : -1;
+    const lift = dir * (28 + colSpan * 18);
+    const cx1 = a.x + (b.x - a.x) * 0.35, cx2 = a.x + (b.x - a.x) * 0.65;
+    return `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} C ${cx1.toFixed(1)} ${(a.y + lift).toFixed(1)}, ${cx2.toFixed(1)} ${(b.y + lift).toFixed(1)}, ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
+  }
+  const dx = Math.max(40, Math.abs(b.x - a.x) * 0.45);
+  return `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} C ${(a.x + dx).toFixed(1)} ${a.y.toFixed(1)}, ${(b.x - dx).toFixed(1)} ${b.y.toFixed(1)}, ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
+}
+
+export function knownSetView(container, tab, ctx) {
+  let disposed = false;
+  let mode = tab.mode || 'course'; // 'course' | 'profile'
+  let selectedCourseId = tab.courseId || ctx.currentCourseId || '';
+  let filter = 'all';
+  let entries = [];
+  let nodes = [], edges = [], guides = [];
+  let worldBounds = { minX: -200, maxX: 200, minY: -150, maxY: 150 };
+  let view = { x: 0, y: 0, k: 1 };
+  let hoveredId = null, selectedId = null, dragNode = null, dragMoved = false;
+  let panning = false, panStart = { x: 0, y: 0, vx: 0, vy: 0 };
+  let animId = null;
+
+  const header = el('header', { class: 'content-head ks-head' });
+  const filterBar = el('div', { class: 'ks-filters' });
+  const stageWrap = el('div', { class: 'graph-stage ks-stage' });
+  const svg = svgEl('svg', { class: 'ks-svg' });
+  const defs = svgEl('defs');
+  const marker = svgEl('marker', { id: 'ks-arrow', viewBox: '0 0 10 10', refX: 18, refY: 5, markerWidth: 6, markerHeight: 6, orient: 'auto' });
+  marker.append(svgEl('path', { d: 'M 0 1 L 10 5 L 0 9 z', fill: 'currentColor', opacity: 0.55 }));
+  defs.append(marker);
+  const viewport = svgEl('g');
+  const gGuides = svgEl('g');
+  const gEdges = svgEl('g');
+  const gNodes = svgEl('g');
+  viewport.append(gGuides, gEdges, gNodes);
+  svg.append(defs, viewport);
+
+  const emptyBox = el('div', { class: 'graph-empty', hidden: true });
+  const popover = el('div', { class: 'ks-popover', hidden: true });
+  stageWrap.append(svg, emptyBox, popover);
+
+  const metaSpan = el('span', { class: 'ks-meta' }, '载入概念图谱…');
+  const zoomLabel = el('span', { class: 'zoom' }, '100%');
+  const footer = el('footer', { class: 'graph-footer' },
+    metaSpan,
+    el('span', { class: 'graph-hint' }, '拖动圆点晃动 · 拖动空白平移 · 滚轮缩放 · 点击圆点看诊断'),
+    el('div', { class: 'tool-row' },
+      ib('minus', '缩小图谱', () => zoomBy(0.88)),
+      zoomLabel,
+      ib('plus', '放大图谱', () => zoomBy(1.12)),
+      ib('focus', '适应视口', () => fitToView()),
+    ),
+  );
+
+  container.replaceChildren(header, filterBar, stageWrap, footer);
+
+  function applyTransform() {
+    viewport.setAttribute('transform', `translate(${view.x.toFixed(1)}, ${view.y.toFixed(1)}) scale(${view.k.toFixed(3)})`);
+    zoomLabel.textContent = `${Math.round(view.k * 100)}%`;
+  }
+
+  function zoomBy(factor, cx, cy) {
+    const r = svg.getBoundingClientRect();
+    const mx = cx ?? r.width / 2, my = cy ?? r.height / 2;
+    const nextK = Math.max(0.32, Math.min(2.2, view.k * factor));
+    const ratio = nextK / view.k;
+    view.x = mx - (mx - view.x) * ratio;
+    view.y = my - (my - view.y) * ratio;
+    view.k = nextK;
+    applyTransform();
+  }
+
+  function fitToView() {
+    const r = svg.getBoundingClientRect();
+    const vw = Math.max(300, r.width), vh = Math.max(260, r.height);
+    const bw = Math.max(220, worldBounds.maxX - worldBounds.minX);
+    const bh = Math.max(180, worldBounds.maxY - worldBounds.minY);
+    view.k = Math.max(0.35, Math.min(1.15, Math.min((vw - 80) / bw, (vh - 80) / bh)));
+    view.x = vw / 2 - ((worldBounds.minX + worldBounds.maxX) / 2) * view.k;
+    view.y = vh / 2 - ((worldBounds.minY + worldBounds.maxY) / 2) * view.k;
+    applyTransform();
+  }
+
+  function clientToWorld(ev) {
+    const r = svg.getBoundingClientRect();
+    return { x: (ev.clientX - r.left - view.x) / view.k, y: (ev.clientY - r.top - view.y) / view.k };
+  }
+
+  function hidePopover() { popover.hidden = true; selectedId = null; }
+
+  function showPopover(n) {
+    const st = STATUS_META[n.status] ?? STATUS_META.unseen;
+    const evDetails = n.quote
+      ? el('details', { class: 'ks-evidence' }, el('summary', {}, '查看最新原话证据'), el('blockquote', {}, `“${n.quote}”`))
+      : null;
+    popover.replaceChildren(
+      el('div', { class: 'ks-pop-head' },
+        el('div', { class: 'ks-pop-title' },
+          el('span', { class: `ks-dot-swatch ${st.cls}` }),
+          el('strong', {}, n.name),
+          el('span', { class: `badge ${st.cls}` }, st.label),
+        ),
+        ib('close', '关闭详情', hidePopover, { class: 'icon-button row-action' }),
+      ),
+      el('p', { class: 'muted small' }, `${n.courses?.length > 1 ? n.courses.join(' / ') : n.course} · ${n.nodeTitle}`),
+      el('p', { class: 'ks-pop-note' }, n.note),
+      evDetails,
+    );
+    popover.hidden = false;
+  }
+
+  function renderHeader() {
+    const coursePicker = mode === 'course'
+      ? el('select', { class: 'ks-course-select', 'aria-label': '选择教学', onchange: e => { selectedCourseId = e.target.value; rebuildGraph(); } },
+          entries.map(en => el('option', { value: en.course.id, selected: en.course.id === selectedCourseId }, en.course.title)),
+        )
+      : null;
+
+    header.replaceChildren(
+      el('div', {},
+        el('p', { class: 'eyebrow' }, 'Known Set'),
+        el('h2', {}, mode === 'course' ? '教学概念图谱' : '个人知识画像'),
+      ),
+      el('div', { class: 'ks-controls' },
+        el('div', { class: 'ks-seg', role: 'tablist' },
+          el('button', { type: 'button', class: `ks-seg-btn${mode === 'course' ? ' active' : ''}`, onclick: () => { mode = 'course'; rebuildGraph(); } }, '按教学'),
+          el('button', { type: 'button', class: `ks-seg-btn${mode === 'profile' ? ' active' : ''}`, onclick: () => { mode = 'profile'; rebuildGraph(); } }, '个人画像'),
+        ),
+        coursePicker,
+        ib('retry', '刷新概念状态', () => void loadData()),
+      ),
+    );
+  }
+
+  function renderFilters() {
+    const counts = { all: nodes.length, solid: 0, fragile: 0, regressed: 0, unseen: 0 };
+    nodes.forEach(n => { if (counts[n.status] !== undefined) counts[n.status]++; });
+    const items = [
+      ['all', '全部', counts.all, ''],
+      ['solid', '稳固', counts.solid, 'ks-solid'],
+      ['fragile', '薄弱', counts.fragile, 'ks-fragile'],
+      ['regressed', '回退', counts.regressed, 'ks-regressed'],
+      ['unseen', '未学', counts.unseen, 'ks-unseen'],
+    ];
+    filterBar.replaceChildren(
+      ...items.map(([key, label, cnt, cls]) =>
+        el('button', {
+          type: 'button',
+          class: `ks-filter-pill${filter === key ? ' active' : ''}`,
+          onclick: () => { filter = key; renderFilters(); },
+        },
+          cls ? el('span', { class: `ks-dot-swatch ${cls}` }) : null,
+          label,
+          el('span', { class: 'ks-cnt' }, String(cnt)),
+        ),
+      ),
+    );
+  }
+
+  function buildSVG() {
+    gGuides.replaceChildren(); gEdges.replaceChildren(); gNodes.replaceChildren();
+    if (!nodes.length) {
+      emptyBox.replaceChildren(
+        icon('knownset', 32),
+        el('strong', {}, mode === 'course' ? '该教学暂无概念图数据' : '还没有带概念定义的学习路线'),
+        el('p', { class: 'small' }, '生成并确认带核心概念的新路线后，这里会自动呈现掌握状态图谱。'),
+      );
+      emptyBox.hidden = false;
+      return;
+    }
+    emptyBox.hidden = true;
+
+    for (const g of guides) {
+      if (g.type === 'col') {
+        gGuides.append(
+          svgEl('line', { x1: g.x, y1: g.y1, x2: g.x, y2: g.y2, class: 'ks-guide-line' }),
+          Object.assign(svgEl('text', { x: g.x, y: g.y1 - 8, 'text-anchor': 'middle', class: 'ks-guide-label' }), { textContent: g.label }),
+        );
+      } else {
+        gGuides.append(
+          svgEl('circle', { cx: g.cx, cy: g.cy, r: g.r, class: 'ks-cluster-ring' }),
+          Object.assign(svgEl('text', { x: g.cx, y: g.cy - g.r - 10, 'text-anchor': 'middle', class: 'ks-cluster-label' }), { textContent: g.label }),
+        );
+      }
+    }
+
+    edges.forEach((e, idx) => {
+      const attrs = { class: `ks-edge${e.type !== 'requires' ? ' dashed' : ''}`, 'data-idx': idx };
+      if (e.type === 'requires') attrs['marker-end'] = 'url(#ks-arrow)';
+      gEdges.append(svgEl('path', attrs));
+    });
+
+    for (const n of nodes) {
+      const st = STATUS_META[n.status] ?? STATUS_META.unseen;
+      const g = svgEl('g', { class: `ks-node ${st.cls}`, 'data-id': n.id });
+      const ring = svgEl('circle', { r: 12, class: 'ks-focus-ring' });
+      const dot = svgEl('circle', { r: 6.5, class: 'ks-dot' });
+      const label = Object.assign(svgEl('text', { y: 22, 'text-anchor': 'middle', class: 'ks-label' }), { textContent: n.name });
+      g.append(ring, dot, label);
+      g.addEventListener('pointerenter', () => { hoveredId = n.id; });
+      g.addEventListener('pointerleave', () => { if (hoveredId === n.id) hoveredId = null; });
+      g.addEventListener('pointerdown', ev => {
+        ev.stopPropagation();
+        dragNode = n; dragMoved = false;
+        g.classList.add('dragging');
+        svg.setPointerCapture(ev.pointerId);
+      });
+      gNodes.append(g);
+    }
+  }
+
+  function rebuildGraph() {
+    hidePopover(); hoveredId = null;
+    if (!entries.length) {
+      nodes = []; edges = []; guides = [];
+      metaSpan.textContent = '暂无教学';
+      renderHeader(); renderFilters(); buildSVG();
+      return;
+    }
+    if (!entries.some(e => e.course.id === selectedCourseId)) {
+      selectedCourseId = entries.find(e => e.route?.concepts?.length)?.course.id ?? entries[0].course.id;
+    }
+    if (mode === 'course') {
+      const target = entries.find(e => e.course.id === selectedCourseId);
+      const data = target ? buildCourseGraphData(target.course, target.route, target.knownSet, target.reports) : { nodes: [], edges: [] };
+      edges = data.edges;
+      const laid = layoutUniversalDAG(data.nodes, edges);
+      nodes = laid.nodes; guides = laid.guides; worldBounds = laid.bounds; metaSpan.textContent = laid.meta;
+    } else {
+      const data = buildProfileGraphData(entries.filter(e => e.route?.concepts?.length));
+      edges = data.edges;
+      const laid = layoutUniversalProfile(data.nodes, data.courses);
+      nodes = laid.nodes; guides = laid.guides; worldBounds = laid.bounds; metaSpan.textContent = laid.meta;
+    }
+    renderHeader(); renderFilters(); buildSVG();
+    requestAnimationFrame(() => { if (!disposed) fitToView(); });
+  }
+
+  async function loadData() {
+    const courseList = ctx.getCourses();
+    const loaded = await Promise.all(courseList.map(async course => {
+      const [r, rep] = await Promise.allSettled([
+        query({ type: 'route.get', courseId: course.id }),
+        query({ type: 'report.list', courseId: course.id }),
+      ]);
+      return {
+        course,
+        route: r.status === 'fulfilled' ? r.value?.route : null,
+        knownSet: r.status === 'fulfilled' ? (r.value?.knownSet ?? []) : [],
+        reports: rep.status === 'fulfilled' ? (rep.value?.reports ?? []) : [],
+      };
+    }));
+    if (disposed) return;
+    entries = loaded;
+    rebuildGraph();
+  }
+
+  function tick() {
+    if (disposed) return;
+    if (nodes.length) {
+      const byId = Object.fromEntries(nodes.map(n => [n.id, n]));
+      const isDag = mode === 'course';
+
+      for (const n of nodes) {
+        if (n === dragNode) continue;
+        n.vx += (n.tx - n.x) * 0.085;
+        n.vy += (n.ty - n.y) * 0.085;
+      }
+      for (const e of edges) {
+        const a = byId[e.from], b = byId[e.to];
+        if (!a || !b) continue;
+        const daX = a.x - a.tx, daY = a.y - a.ty;
+        const dbX = b.x - b.tx, dbY = b.y - b.ty;
+        const k = 0.032;
+        if (a !== dragNode) { a.vx += (dbX - daX) * k; a.vy += (dbY - daY) * k; }
+        if (b !== dragNode) { b.vx += (daX - dbX) * k; b.vy += (daY - dbY) * k; }
+      }
+      for (const n of nodes) {
+        if (n === dragNode) continue;
+        n.vx *= 0.80; n.vy *= 0.80;
+        n.x += n.vx; n.y += n.vy;
+      }
+
+      const focusId = hoveredId || selectedId;
+      const connected = new Set();
+      if (focusId) {
+        connected.add(focusId);
+        for (const e of edges) {
+          if (e.from === focusId) connected.add(e.to);
+          if (e.to === focusId) connected.add(e.from);
+        }
+      }
+
+      const baseOp = edges.length > 20 ? 0.16 : 0.28;
+      const pathEls = gEdges.children;
+      edges.forEach((e, idx) => {
+        const a = byId[e.from], b = byId[e.to], path = pathEls[idx];
+        if (!a || !b || !path) return;
+        path.setAttribute('d', edgePath(a, b, isDag));
+        const mf = filter === 'all' || a.status === filter || b.status === filter;
+        const mc = !focusId || e.from === focusId || e.to === focusId;
+        path.setAttribute('opacity', mf && mc ? (focusId ? '0.7' : String(baseOp)) : '0.05');
+      });
+
+      const nodeEls = gNodes.children;
+      nodes.forEach((n, idx) => {
+        const g = nodeEls[idx];
+        if (!g) return;
+        g.setAttribute('transform', `translate(${n.x.toFixed(1)}, ${n.y.toFixed(1)})`);
+        const mf = filter === 'all' || n.status === filter;
+        const mc = !focusId || connected.has(n.id);
+        g.setAttribute('opacity', mf && mc ? '1' : '0.16');
+        const active = n.id === selectedId || n.id === hoveredId;
+        g.classList.toggle('focused', active);
+      });
+    }
+    animId = requestAnimationFrame(tick);
+  }
+
+  svg.addEventListener('pointerdown', ev => {
+    if (dragNode || ev.button !== 0) return;
+    panning = true;
+    panStart = { x: ev.clientX, y: ev.clientY, vx: view.x, vy: view.y };
+    svg.setPointerCapture(ev.pointerId);
+  });
+  svg.addEventListener('pointermove', ev => {
+    if (dragNode) {
+      const p = clientToWorld(ev);
+      if (Math.hypot(p.x - dragNode.x, p.y - dragNode.y) > 3) dragMoved = true;
+      dragNode.x = p.x; dragNode.y = p.y; dragNode.vx = 0; dragNode.vy = 0;
+      return;
+    }
+    if (panning) {
+      view.x = panStart.vx + (ev.clientX - panStart.x);
+      view.y = panStart.vy + (ev.clientY - panStart.y);
+      applyTransform();
+    }
+  });
+  svg.addEventListener('pointerup', ev => {
+    if (dragNode) {
+      const clicked = !dragMoved ? dragNode : null;
+      const g = gNodes.querySelector(`[data-id="${CSS.escape(dragNode.id)}"]`);
+      g?.classList.remove('dragging');
+      dragNode = null;
+      if (clicked) { selectedId = clicked.id; showPopover(clicked); }
+      return;
+    }
+    if (panning) {
+      const moved = Math.hypot(ev.clientX - panStart.x, ev.clientY - panStart.y) > 4;
+      panning = false;
+      if (!moved) hidePopover();
+    }
+  });
+  svg.addEventListener('wheel', ev => {
+    ev.preventDefault();
+    const r = svg.getBoundingClientRect();
+    zoomBy(ev.deltaY > 0 ? 0.9 : 1.1, ev.clientX - r.left, ev.clientY - r.top);
+  }, { passive: false });
+
+  void loadData();
+  animId = requestAnimationFrame(tick);
+
+  return () => {
+    disposed = true;
+    if (animId) cancelAnimationFrame(animId);
+  };
+}

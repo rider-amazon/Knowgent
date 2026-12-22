@@ -7,7 +7,7 @@ const assets=new Map([
   ['/ui/theme.css',['../../web/theme.css','text/css; charset=utf-8']],
   ['/ui/fonts.css',['../../web/fonts.css','text/css; charset=utf-8']],
   ...['geist-71dab8bedba3','geist-mono-0e746fc18223','source-han-sans-cn-f87772cec174'].map(name=>[`/fonts/${name}.woff2`,[`../../web/fonts/${name}.woff2`,'font/woff2']] as [string,string[]]),
-  ...['app','api','dom','canvas','content','brand'].map(name=>[`/ui/${name}.js`,[`../../web/${name}.js`,js]] as [string,string[]]),
+  ...['app','api','dom','canvas','content','brand','known-set-graph'].map(name=>[`/ui/${name}.js`,[`../../web/${name}.js`,js]] as [string,string[]]),
   ['/vendor/marked.js',['../../node_modules/marked/lib/marked.esm.js',js]],
   ['/vendor/katex.js',['../../node_modules/katex/dist/katex.mjs',js]],
   ['/vendor/pdf.mjs',['../../node_modules/pdfjs-dist/build/pdf.mjs',js]],
