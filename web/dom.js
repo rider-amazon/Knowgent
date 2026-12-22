@@ -28,6 +28,8 @@ const paths={
   play:'m7 4 13 8-13 8z', retry:'M19 9A8 8 0 1 0 20 15m-1-11v5h-5',
   copy:'M8 8h12v12H8z M16 4H4v12', file:'M5 3h10l4 4v14H5z M14 3v5h5', plan:'M5 4h14v16H5z M9 9h6M9 13h6M9 17h4',
   minus:'M5 12h14', focus:'M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5', restore:'M4 9h5V4m6 0v5h5M4 15h5v5m6 0v-5h5', link:'M10 7l2-2a4 4 0 1 1 6 6l-3 3m-1 3-2 2a4 4 0 1 1-6-6l3-3m-1 6 8-8',
+  sun:'M12 3v2m0 14v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M3 12h2m14 0h2M4.9 19.1l1.4-1.4m11.4-11.4 1.4-1.4M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0',
+  moon:'M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a6.8 6.8 0 0 0 11 11z',
 };
 export function icon(name,size=18){
   if(name==='logo')return brandLogo(size);
