@@ -452,9 +452,6 @@ export function knownSetView(container, tab, ctx) {
 
   function showPopover(n) {
     const st = STATUS_META[n.status] ?? STATUS_META.unseen;
-    const evDetails = n.quote
-      ? el('details', { class: 'ks-evidence' }, el('summary', {}, '查看最新原话证据'), el('blockquote', {}, `“${n.quote}”`))
-      : null;
     popover.replaceChildren(
       el('div', { class: 'ks-pop-head' },
         el('div', { class: 'ks-pop-title' },
@@ -466,7 +463,6 @@ export function knownSetView(container, tab, ctx) {
       ),
       el('p', { class: 'muted small' }, `${n.courses?.length > 1 ? n.courses.join(' / ') : n.course} · ${n.nodeTitle}`),
       el('p', { class: 'ks-pop-note' }, n.note),
-      evDetails,
     );
     popover.hidden = false;
   }
@@ -679,7 +675,7 @@ export function knownSetView(container, tab, ctx) {
         n.x += n.vx; n.y += n.vy;
       }
 
-      const focusId = hoveredId || selectedId;
+      const focusId = dragNode?.id || hoveredId || selectedId;
       const connected = new Set();
       if (focusId) {
         connected.add(focusId);
@@ -719,7 +715,7 @@ export function knownSetView(container, tab, ctx) {
         const mf = filter === 'all' || n.status === filter;
         const mc = !focusId || connected.has(n.id);
         g.setAttribute('opacity', mf && mc ? '1' : '0.16');
-        const active = n.id === selectedId || n.id === hoveredId;
+        const active = n.id === dragNode?.id || n.id === selectedId || n.id === hoveredId;
         g.classList.toggle('focused', active);
         g.classList.toggle('neighbor-hi', Boolean(focusId && connected.has(n.id)));
       });
