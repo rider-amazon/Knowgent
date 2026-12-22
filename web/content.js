@@ -43,7 +43,7 @@ export function conceptBadges(ids,knownSet=[],definitions=[]){
     const item=knownSet.find(c=>c.conceptId===id),definition=definitions.find(c=>c.id===id);
     if(!item&&!definition)return [];
     const status=Object.hasOwn(conceptStatus,item?.status)?item.status:'unseen';
-    return [el('span',{class:'concept-pill concept-'+status,title:item?.scopeNote??definition?.scopeNote??''},el('span',{},item?.name??definition.name),el('span',{class:'concept-status'},conceptStatus[status]))];
+    return [el('span',{class:'concept-pill concept-'+status,'data-concept-id':id,title:item?.scopeNote??definition?.scopeNote??''},el('span',{},item?.name??definition.name),el('span',{class:'concept-status'},conceptStatus[status]))];
   });
   return pills.length?el('div',{class:'concept-strip','aria-label':'本节核心概念'},pills):null;
 }

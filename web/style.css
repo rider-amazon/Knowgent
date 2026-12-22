@@ -105,3 +105,32 @@ dialog.teacher-create-dialog[open]{display:flex;flex-direction:column;width:min(
 .ks-pop-head{display:flex;align-items:center;justify-content:space-between;gap:8px}.ks-pop-title{display:flex;align-items:center;gap:7px;min-width:0}.ks-pop-title strong{font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ks-pop-note{font-size:12px;line-height:1.6;color:var(--ink)}
 .badge.ks-solid{background:var(--accent-soft);color:var(--accent-ink)}.badge.ks-fragile{background:var(--warn-soft);color:var(--warn)}.badge.ks-regressed{background:var(--danger-soft);color:var(--danger)}
+
+/* Wave 2: Unified tactile motion, overlay physics, shimmer thinking, and concept pulse */
+:root{--ease-out:cubic-bezier(.22,1,.36,1)}
+.button,.rail-button,.icon-button,.tab,.session-link,.course-title,.tree-file,.folder-item,.node-group-title,.context-menu-item{transition:background-color .15s var(--ease-out),color .15s var(--ease-out),border-color .15s var(--ease-out),box-shadow .15s var(--ease-out),transform .12s var(--ease-out)}
+.button:active:not(:disabled),.rail-button:active:not(:disabled),.icon-button:active:not(:disabled){transform:scale(.95)}
+.send-button:active:not(:disabled){transform:scale(.92)}
+.grip,.compose,.result-card,.graph-card,.concept-pill{transition:background-color .18s var(--ease-out),border-color .18s var(--ease-out),box-shadow .18s var(--ease-out),transform .18s var(--ease-out)}
+.result-card:hover{transform:translateY(-1px);box-shadow:0 4px 16px #00000010}
+.run-dot.running{animation:kgBreathe 1.5s ease-in-out infinite}
+.msg-enter{animation:kgMsgIn .2s var(--ease-out) both}
+.thinking-row{display:inline-flex;align-items:center;gap:9px;padding:4px 0}
+.breathe-dot{width:7px;height:7px;border-radius:50%;background:var(--accent);flex:none;animation:kgBreathe 1.4s ease-in-out infinite}
+.shimmer-text{font-size:13.5px;font-weight:500;background:linear-gradient(90deg,var(--muted) 0%,var(--ink) 45%,var(--muted) 90%);background-size:220% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:kgShimmer 1.8s linear infinite}
+.concept-pill.concept-pulse{animation:kgConceptPulse .88s var(--ease-out)}
+dialog[open]{animation:kgDialogIn .2s var(--ease-out) both}
+dialog[open]::backdrop{backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);animation:kgFadeIn .18s var(--ease-out) both}
+.context-menu,.node-menu{transform-origin:top left;animation:kgPopIn .14s var(--ease-out) both}
+.ks-popover,#notice.show{animation:kgSlideUp .18s var(--ease-out) both}
+.node-details{animation:kgSlideLeft .2s var(--ease-out) both}
+@keyframes kgMsgIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes kgBreathe{0%,100%{opacity:.3;transform:scale(.86)}50%{opacity:.95;transform:scale(1.12)}}
+@keyframes kgShimmer{0%{background-position:120% 0}100%{background-position:-120% 0}}
+@keyframes kgConceptPulse{0%{transform:scale(1);box-shadow:0 0 0 0 color-mix(in oklch,var(--accent) 42%,transparent)}38%{transform:scale(1.06);box-shadow:0 0 0 7px transparent}100%{transform:scale(1);box-shadow:0 0 0 0 transparent}}
+@keyframes kgDialogIn{from{opacity:0;transform:scale(.96) translateY(6px)}to{opacity:1;transform:none}}
+@keyframes kgFadeIn{from{opacity:0}to{opacity:1}}
+@keyframes kgPopIn{from{opacity:0;transform:scale(.97) translateY(-4px)}to{opacity:1;transform:none}}
+@keyframes kgSlideUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes kgSlideLeft{from{opacity:0;transform:translateX(14px)}to{opacity:1;transform:none}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
