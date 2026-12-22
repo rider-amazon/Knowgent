@@ -38,7 +38,7 @@ const moving=t=>['queued','running','paused'].includes(t.status);
 function grip(which){
   const handle=el('div',{class:`grip ${which}-grip`,role:'separator','aria-orientation':'vertical','aria-label':which==='left'?'调整左栏宽度':'调整侧聊宽度',tabindex:0});
   const resize=delta=>{const prop=which==='left'?'width':'sideWidth';ui[prop]=Math.min(which==='left'?430:520,Math.max(which==='left'?185:250,ui[prop]+delta*(which==='left'?1:-1)));applyWidths();};
-  handle.onpointerdown=e=>{let x=e.clientX;handle.setPointerCapture(e.pointerId);handle.onpointermove=ev=>{resize(ev.clientX-x);x=ev.clientX;};handle.onlostpointercapture=()=>{handle.onpointermove=null;save();};};
+  handle.onpointerdown=e=>{let x=e.clientX;app.classList.add('resizing');handle.setPointerCapture(e.pointerId);handle.onpointermove=ev=>{resize(ev.clientX-x);x=ev.clientX;};handle.onlostpointercapture=()=>{handle.onpointermove=null;app.classList.remove('resizing');save();};};
   handle.onkeydown=e=>{if(!['ArrowLeft','ArrowRight'].includes(e.key))return;e.preventDefault();resize(e.key==='ArrowLeft'?-16:16);save();};return handle;
 }
 function applyWidths(){app.style.setProperty('--left-width',`${ui.width}px`);app.style.setProperty('--right-width',`${ui.sideWidth}px`);}
