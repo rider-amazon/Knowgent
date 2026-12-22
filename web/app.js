@@ -16,13 +16,15 @@ let settingsTaskView;
 const narrow=matchMedia('(max-width: 1000px)');
 const app=document.querySelector('#app');
 const rail=el('nav',{class:'rail','aria-label':'主要导航'}),left=el('aside',{id:'teaching-sidebar',class:'sidebar','aria-label':'教学和资料'}),main=el('main',{id:'main',class:'main',tabindex:'-1'}),right=el('aside',{id:'side-panel',class:'side','aria-label':'侧聊区'});
-const tabsEl=el('div',{class:'tabs main-tabs',role:'tablist','aria-label':'主区标签'}),body=el('div',{class:'main-body'});
+const tabsEl=el('div',{class:'tabs main-tabs',role:'tablist','aria-label':'主区标签'}),sideTabsEl=el('div',{class:'tabs side-tabs',role:'tablist','aria-label':'侧聊标签',hidden:true}),body=el('div',{class:'main-body'});
 const leftToggle=ib('left','收起教学工作台',toggleLeft,{class:'icon-button layout-button','aria-controls':'teaching-sidebar'});
 const sideToggle=ib('panel','展开侧聊区',toggleSide,{class:'icon-button layout-button','aria-controls':'side-panel'});
 const sideExpand=ib('focus','放大侧聊至中＋右区',toggleSideSize,{class:'icon-button layout-button','aria-controls':'side-panel',hidden:true});
-const shellHead=el('header',{class:'topbar'},el('div',{class:'top-crumb'},leftToggle,el('span',{class:'brand-name'},'Knowgent')),el('div',{class:'top-status'},el('div',{class:'tool-row panel-controls'},sideExpand,sideToggle)));
+const topTabs=el('div',{class:'top-tabs'},tabsEl,sideTabsEl);
+const shellHead=el('header',{class:'topbar'},el('div',{class:'top-crumb'},leftToggle,el('span',{class:'brand-name'},'Knowgent')),topTabs,el('div',{class:'top-status'},el('div',{class:'tool-row panel-controls'},sideExpand,sideToggle)));
 const leftGrip=grip('left'),rightGrip=grip('right');
-app.append(shellHead,rail,left,leftGrip,main,rightGrip,right);main.append(tabsEl,body);
+app.append(shellHead,rail,left,leftGrip,main,rightGrip,right);main.append(body);
+for(const strip of [tabsEl,sideTabsEl])strip.addEventListener('wheel',e=>{if(Math.abs(e.deltaY)>Math.abs(e.deltaX)&&strip.scrollWidth>strip.clientWidth){e.preventDefault();strip.scrollLeft+=e.deltaY;}},{passive:false});
 const save=()=>{if(instance){store(key,{instance,ui});store('teacher-side-layout',{sideMode:ui.sideMode,width:ui.width,sideWidth:ui.sideWidth,leftOpen:ui.leftOpen,sideOpen:ui.sideOpen});}};
 const setConnection=ok=>{connected=ok;};
 const activeTab=()=>ui.tabs.find(t=>t.id===ui.active);
@@ -187,10 +189,41 @@ function openSide(s){if(!(narrow.matches?ui.narrowSide:ui.sideOpen))ui.sideMode=
 function closeSide(id){ui.side=ui.side.filter(x=>x!==id);if(ui.sideActive===id)ui.sideActive=ui.side.at(-1)??null;renderSide();save();}
 function closeTab(id){ui.tabs=ui.tabs.filter(t=>t.id!==id);repairTabs();selectTab(ui.active);}
 const tabTitle=t=>t.type==='session'?(t.sessionId?name(sessions.get(t.sessionId)):'新会话'):t.type==='knownset'?'概念图谱':t.type==='file'?t.path.split(/[\\/]/).at(-1):t.target==='formal'?'正式路线':t.target==='proposal'?'修订提案':'路线草案';
-function tabItem(label,glyph,active,select,close){return el('div',{class:`tab${active?' selected':''}`},el('button',{type:'button',class:'tab-label',role:'tab','aria-selected':active?'true':'false',onclick:select,title:label},icon(glyph,15),el('span',{},label)),ib('close',`关闭标签：${label}`,close,{class:'icon-button tab-close'}));}
-function renderTabs(){tabsEl.replaceChildren(...ui.tabs.map(t=>tabItem(tabTitle(t),t.type==='session'?'chat':t.type==='route'?'graph':t.type==='knownset'?'knownset':'file',t.id===ui.active,()=>selectTab(t.id),()=>closeTab(t.id))),ib('plus','新增会话标签槽',()=>{const id=`slot-${crypto.randomUUID()}`;ui.tabs.push({id,type:'session',sessionId:null});selectTab(id);},{class:'icon-button tab-add'}));}
+let tabDrag=null;
+function reorderById(list,getId,fromId,toId,after){
+  const fromIdx=list.findIndex(x=>getId(x)===fromId);if(fromIdx<0)return false;
+  const [item]=list.splice(fromIdx,1);
+  let toIdx=list.findIndex(x=>getId(x)===toId);if(toIdx<0){list.splice(fromIdx,0,item);return false;}
+  if(after)toIdx+=1;list.splice(toIdx,0,item);return true;
+}
+function clearTabDropMarks(){for(const n of topTabs.querySelectorAll('.tab.drop-before,.tab.drop-after,.tab.dragging'))n.classList.remove('drop-before','drop-after','dragging');}
+function tabItem(label,glyph,active,select,close,dragSpec=null){
+  const node=el('div',{class:`tab${active?' selected':''}`},el('button',{type:'button',class:'tab-label',role:'tab','aria-selected':active?'true':'false',onclick:select,title:label},icon(glyph,14),el('span',{},label)),ib('close',`关闭标签：${label}`,close,{class:'icon-button tab-close'}));
+  if(dragSpec){
+    node.draggable=true;
+    node.addEventListener('dragstart',e=>{tabDrag={queue:dragSpec.queue,id:dragSpec.id};node.classList.add('dragging');if(e.dataTransfer){e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',dragSpec.id);}});
+    node.addEventListener('dragend',()=>{tabDrag=null;clearTabDropMarks();});
+    node.addEventListener('dragover',e=>{if(!tabDrag||tabDrag.queue!==dragSpec.queue||tabDrag.id===dragSpec.id)return;e.preventDefault();const rect=node.getBoundingClientRect(),after=(e.clientX-rect.left)>rect.width/2;clearTabDropMarks();node.classList.add(after?'drop-after':'drop-before');});
+    node.addEventListener('drop',e=>{if(!tabDrag||tabDrag.queue!==dragSpec.queue||tabDrag.id===dragSpec.id)return;e.preventDefault();const rect=node.getBoundingClientRect(),after=(e.clientX-rect.left)>rect.width/2,fromId=tabDrag.id;tabDrag=null;clearTabDropMarks();dragSpec.onReorder(fromId,dragSpec.id,after);});
+  }
+  return node;
+}
+function renderTabs(){
+  tabsEl.replaceChildren(
+    ...ui.tabs.map(t=>tabItem(tabTitle(t),t.type==='session'?'chat':t.type==='route'?'graph':t.type==='knownset'?'knownset':'file',t.id===ui.active,()=>selectTab(t.id),()=>closeTab(t.id),{queue:'main',id:t.id,onReorder:(fromId,toId,after)=>{if(reorderById(ui.tabs,x=>x.id,fromId,toId,after)){renderTabs();save();}}})),
+    ib('plus','新增会话标签槽',()=>{const id=`slot-${crypto.randomUUID()}`;ui.tabs.push({id,type:'session',sessionId:null});selectTab(id);},{class:'icon-button tab-add'})
+  );
+}
+function renderSideTabs(){
+  const items=ui.side.map(id=>{
+    const s=sessions.get(id);if(!s)return null;
+    return tabItem(name(s),'branch',id===ui.sideActive,()=>openSide(s),()=>closeSide(id),{queue:'side',id,onReorder:(fromId,toId,after)=>{if(reorderById(ui.side,x=>x,fromId,toId,after)){renderSideTabs();save();}}});
+  }).filter(Boolean);
+  sideTabsEl.hidden=!items.length;
+  sideTabsEl.replaceChildren(...items);
+}
 function emptyState(title,description,actions=[]){return el('div',{class:'empty-state'},el('div',{class:'empty-mark'},icon('logo',62)),el('p',{class:'eyebrow'},'Knowgent'),el('h1',{},title),el('p',{},description),el('div',{class:'empty-actions'},actions));}
-function renderAll(force=false){renderRail();renderLeft();renderTabs();renderMain(force);renderSide();renderShell();}
+function renderAll(force=false){renderRail();renderLeft();renderTabs();renderSideTabs();renderMain(force);renderSide();renderShell();}
 function renderMain(force=false){
   const tab=activeTab(), identity=`${tab?.id}:${tab?.sessionId??''}`;
   if(!force&&renderedTab===identity)return;renderedTab=identity;graphCleanup?.();previewCleanup?.();graphCleanup=previewCleanup=undefined;body.replaceChildren();
@@ -202,8 +235,9 @@ function renderMain(force=false){
   body.append(emptyState(connected?'开始一段新的学习':'连接本地教学工作台',connected?'新建教学，或从左侧打开已保存的会话。每项教学的路线、进度和侧聊都独立保留。':'使用启动终端显示的本进程令牌，连接本机教学服务。',[btn(connected?'新建教学':'连接后端',act(connected?createTeaching:showConnect),'primary')]));
 }
 function renderSide(){
+  renderSideTabs();
   const current=sideSession();
-  right.replaceChildren(el('div',{class:'tabs side-tabs',role:'tablist','aria-label':'侧聊标签'},ui.side.map(id=>{const s=sessions.get(id);return s?tabItem(name(s),'branch',id===ui.sideActive,()=>openSide(s),()=>closeSide(id)):null;})),current?conversation(current,true):el('div',{class:'side-empty'},icon('branch',26),el('p',{},'从主教学或节点教学创建侧聊，也可以从左侧重新打开已保留的侧聊。')));
+  right.replaceChildren(current?conversation(current,true):el('div',{class:'side-empty'},icon('branch',26),el('p',{},'从主教学或节点教学创建侧聊，也可以从左侧重新打开已保留的侧聊。')));
 }
 function conversation(s,side=false){
   const current=panes.get(s.id);if(current?.root.isConnected)return current.root;
