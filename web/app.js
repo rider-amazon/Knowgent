@@ -128,7 +128,15 @@ function renderLeft(){
       children.append(nodeGroup);
     }
     if(!mains.length)children.append(el('button',{type:'button',class:'session-link open-main',onclick:act(async()=>openSession((await command({type:'session.open-main',courseId:c.id})).session))},icon('plus',14),'打开主教学'));
-    group.append(el('div',{class:'course-row'},groupTitle,ib('more',`${c.title}：教学操作`,()=>courseActions(c),{class:'icon-button row-action'})),el('div',{class:'course-children-wrap'},children));
+    const openCourseMenu=e=>contextMenu(groupTitle,e,[
+      {label:'重命名',icon:'edit',action:()=>renameTeaching(c)},
+      {label:'查看节点图',icon:'graph',action:()=>openRoute(c.id,'formal')},
+      {label:'查看概念图谱',icon:'knownset',action:()=>openKnownSet(c.id,'course')},
+      {label:'查看课程文件',icon:'files',action:()=>{ui.course=c.id;setNav('files');}},
+      {label:'删除整个教学',icon:'trash',danger:true,action:act(async()=>{if(!await confirmAction('永久删除教学？',`将删除「${c.title}」的会话、报告和学习记录，不会删除工作区原始文件。`,'永久删除','danger'))return;await command({type:'teaching.delete',courseId:c.id,confirm:true});removeLocal(c.id);await refreshCatalog();notice('教学已删除');})},
+    ]);
+    groupTitle.oncontextmenu=openCourseMenu;groupTitle.onkeydown=e=>{if((e.shiftKey&&e.key==='F10')||e.key==='ContextMenu')openCourseMenu(e);};
+    group.append(el('div',{class:'course-row'},groupTitle),el('div',{class:'course-children-wrap'},children));
     scroll.append(group);
   }
   if(!sorted.length)scroll.append(el('p',{class:'muted small empty-list'},connected?'还没有教学。从左侧加号开始。':'连接后显示本地教学。'));
@@ -159,7 +167,11 @@ async function deleteSession(s){
   if(!await confirmAction('删除对话？',`删除「${name(s)}」的完整聊天历史并停止相关任务。已提交报告、报告证据、路线、学习状态及已派生的侧聊保留。报告仍在审查中时无法删除。`,'删除对话','danger'))return;
   await command({type:'session.delete',sessionId:s.id,confirm:true});removeLocal(s.courseId,s.id);await refreshCatalog();notice('对话已删除，报告和学习结果保留。');
 }
-function courseActions(c){const dlg=modal(c.title,el('div',{class:'action-list'},btn('查看节点图',()=>{dlg.close();openRoute(c.id,'formal');}),btn('查看概念图谱',()=>{dlg.close();openKnownSet(c.id,'course');}),btn('查看课程文件',()=>{dlg.close();ui.course=c.id;setNav('files');}),btn('删除整个教学',act(async()=>{dlg.close();if(!await confirmAction('永久删除教学？',`将删除「${c.title}」的会话、报告和学习记录，不会删除工作区原始文件。`,'永久删除','danger'))return;await command({type:'teaching.delete',courseId:c.id,confirm:true});removeLocal(c.id);await refreshCatalog();notice('教学已删除');}),'danger')));}
+async function renameTeaching(c){
+  const input=el('input',{value:c.title,maxlength:100,'aria-label':'教学名称'});
+  const saveButton=btn('保存',act(async()=>{const value=input.value.trim();if(!value)throw new Error('教学名称不能为空。');saveButton.disabled=true;try{const result=await command({type:'teaching.rename',courseId:c.id,title:value});dlg.close();courses.set(c.id,result.course);for(const [id,pane] of panes){if(pane.root.isConnected)pane.root.remove();panes.delete(id);}renderAll(true);save();}finally{saveButton.disabled=false;}}),'primary');
+  const dlg=modal('重命名教学',field('教学名称',input),[btn('取消',()=>dlg.close()),saveButton]);input.focus();input.select();input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();saveButton.click();}};
+}
 function removeLocal(courseId,sessionId){
   const ids=new Set(sessionId?[sessionId]:[...sessions.values()].filter(s=>s.courseId===courseId).map(s=>s.id));
   for(const id of ids){sessions.delete(id);histories.delete(id);partials.delete(id);panes.delete(id);delete ui.drafts[id];delete ui.sent?.[id];delete ui.sources[id];}
@@ -614,7 +626,7 @@ function receive(event,replay=false){
   if(event.type==='message.delta'){updateConversation(id);return;}
   if(event.type==='run.started'){updateConversation(id);void loadConversation(id).catch(()=>{});return;}
   if(id&&['run.started','run.completed','run.failed','message.completed','card.created'].includes(event.type))void loadConversation(id).catch(()=>{});
-  if(event.type.startsWith('session.')||event.type==='report.updated'||event.type==='card.route-applied'||event.type==='progress.changed')refreshSoon();
+  if(event.type.startsWith('session.')||event.type==='course.updated'||event.type==='report.updated'||event.type==='card.route-applied'||event.type==='progress.changed')refreshSoon();
 }
 async function refreshVisible(){await Promise.allSettled([...new Set([activeSession()?.id,sideSession()?.id].filter(Boolean))].map(loadConversation));}
 async function connect(token){

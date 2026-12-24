@@ -145,6 +145,12 @@ export class TeachingBackend {
         this.connectionTestKeys.set(c.requestId!,c.draft.apiKey.trim());
         return task;
       }
+      case 'teaching.rename':{
+        const course=this.store.course(c.courseId);if(!course)throw new ApplicationError('NOT_FOUND','教学不存在。');
+        const next={...course,title:c.title.trim()};
+        this.store.transaction(()=>{this.store.saveCourse(next);if(course.workspace)this.store.put('teaching-title',course.id,course.id,next.title);});
+        this.publish('course.updated',{courseId:next.id,course:next});return {course:next};
+      }
       case 'session.rename':case 'session.pin':{const session=this.core.updatePresentation(c.sessionId,c.type==='session.rename'?{customName:c.name.trim()}:{pinned:c.pinned});this.publish('session.presentation-changed',{sessionId:c.sessionId,courseId:session.courseId,session});return {session};}
       case 'teaching.delete':case 'side.delete':case 'session.delete':return deleteHistory(this,c);
       default:{if(c.type==='session.open-main'||c.type==='session.open-teacher'||c.type==='session.next'){
