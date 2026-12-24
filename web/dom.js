@@ -12,35 +12,45 @@ export function el(tag, props={}, ...children) {
   for(const child of children.flat(Infinity))if(child!=null&&child!==false)node.append(child);
   return node;
 }
+const richIcons={
+  chat:'<path d="M3 9.5A7 7 0 1 1 8 16.2L4 19L5.3 14.8A7 7 0 0 1 3 9.5Z"/><path d="M18 9A6 6 0 0 1 19 19.4L20.6 21.4L16.8 20.2A6 6 0 0 1 12.8 18.5"/><circle cx="10" cy="9.5" r="1.9" fill="currentColor" stroke="none"/>',
+  graph:'<path d="M5 16.5C5 12.5 8.3 12 9 12M14 12C17.8 12 19 10 19 7.5M11.5 9.5C11.5 6 9 5 7.5 5"/><rect x="2.5" y="16.5" width="5" height="5" rx="1"/><rect x="9" y="9.5" width="5" height="5" rx="1"/><rect x="2.5" y="2.5" width="5" height="5" rx="1"/><rect x="16.5" y="2.5" width="5" height="5" rx="1" fill="currentColor"/>',
+  knownset:'<path d="M8.2 6.1L12 12L17.2 8.9M12 12L5.9 15.4M12 12L15.2 17.6"/><circle cx="7" cy="4.3" r="2.1"/><circle cx="19" cy="7.8" r="2.1"/><circle cx="4" cy="16.4" r="2.1"/><circle cx="16.3" cy="19.4" r="2.1"/><circle cx="12" cy="12" r="2.65" fill="currentColor" stroke="none"/>',
+  branch:'<path d="M5 4V20M5 12H10A6 6 0 0 0 16 6"/><circle cx="5" cy="4" r="1.8" fill="currentColor" stroke="none"/><circle cx="5" cy="20" r="1.8" fill="currentColor" stroke="none"/><circle cx="16" cy="3.7" r="2.3"/>',
+  clip:'<path d="M9 15.5L15.5 9A2.4 2.4 0 0 1 19 12.3L11 20.3A4.4 4.4 0 0 1 4.8 14.1L14.2 4.7A3.1 3.1 0 0 1 18.6 9.1L10.8 16.9A1.35 1.35 0 0 1 8.9 15Z"/>',
+  file:'<path d="M6 3H14L19 8V19.5Q19 21 17.5 21H6Q4.5 21 4.5 19.5V4.5Q4.5 3 6 3Z"/><path d="M14 3V8H19M8.5 12H15M8.5 16H13"/><path d="M14 3V8H19Z" fill="currentColor" fill-opacity=".12" stroke="none"/>',
+  files:'<path d="M3 10V5.5Q3 4 4.5 4H9L12 7H19.5Q21 7 21 8.5V18.5Q21 20 19.5 20H4.5Q3 20 3 18.5V10Z"/><path d="M3 10H21"/><path d="M3 10V18.5Q3 20 4.5 20H19.5Q21 20 21 18.5V10Z" fill="currentColor" fill-opacity=".12" stroke="none"/>',
+  finish:'<path d="M13.5 3H6Q4.5 3 4.5 4.5V19.5Q4.5 21 6 21H15.5Q17 21 17 20M13.5 3V7.5H18L13.5 3ZM18 7.5V10M8 8H10M8 12H12"/><circle cx="17.5" cy="15.5" r="4.5"/><path d="M15.4 15.5L16.9 17L19.7 14"/>',
+  link:'<path d="M10 14L14 10"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.7"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.7" fill="currentColor" fill-opacity=".12"/><circle cx="12" cy="12" r="1.65" fill="currentColor" stroke="none"/>',
+  pin:'<g transform="rotate(32 12 12)"><path d="M8.5 3H15.5V5L14 6V10L17 13V15H7V13L10 10V6L8.5 5Z" fill="currentColor" fill-opacity=".12"/><path d="M12 15V22"/></g>',
+  plan:'<path d="M8 4H5.5Q4 4 4 5.5V19.5Q4 21 5.5 21H18.5Q20 21 20 19.5V5.5Q20 4 18.5 4H16"/><rect x="8" y="2.5" width="8" height="4" rx="1.3" fill="currentColor" fill-opacity=".12"/><path d="M8 11H10M13 11H16M8 16H10M13 16H16"/>',
+};
 const paths={
-  pin:'m9 3 6 0-1 6 4 4v2H6v-2l4-4z M12 15v7',
-  plus:'M12 5v14M5 12h14', chat:'M4 4h16v12H9l-5 4z M8 8h8m-8 4h5',
-  files:'M3 6h7l2 2h9v11H3z', graph:'M5 6h4v4H5zm10 8h4v4h-4z M9 8h4v8h2',
-  knownset:'M6 12a2 2 0 1 0 0 .01M18 6a2 2 0 1 0 0 .01M18 18a2 2 0 1 0 0 .01M12 12a2 2 0 1 0 0 .01M8 12h2M13.8 10.8l2.5-3.4M13.8 13.2l2.5 3.4',
+  plus:'M12 5v14M5 12h14',
   gear:'M9 3h6l1 3 3 1 2 4-2 3v3l-4 3-3-1-3 1-4-3v-3l-2-3 2-4 3-1z M15 12a3 3 0 1 0-6 0 3 3 0 1 0 6 0',
   close:'m6 6 12 12M18 6 6 18', more:'M5 12h1m5 0h1m5 0h1', down:'m6 9 6 6 6-6', right:'m9 6 6 6-6 6', up:'m6 12 6-6 6 6m-6-6v13',
   panel:'M3 4h18v16H3z M15 4v16', left:'M3 4h18v16H3z M9 4v16',
-  branch:'M4 4h16v12H9l-5 4z M12 7v6m-3-3h6', stop:'M6 6h12v12H6z',
-  check:'m5 12 4 4L19 6', finish:'M5 3h11l3 3v15H5z m3 10 3 3 5-5',
+  stop:'M6 6h12v12H6z',
+  check:'m5 12 4 4L19 6',
   edit:'m4 16-1 5 5-1L20 8l-4-4z M13 7l4 4', trash:'M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7',
   undo:'m9 5-5 5 5 5m-5-5h10a5 5 0 0 1 5 5v4', redo:'m15 5 5 5-5 5m5-5H10a5 5 0 0 0-5 5v4',
-  clip:'m8 13 7-7a3 3 0 0 1 4 4l-9 9a5 5 0 0 1-7-7l9-9m-7 11 8-8',
   play:'m7 4 13 8-13 8z', retry:'M19 9A8 8 0 1 0 20 15m-1-11v5h-5',
-  copy:'M8 8h12v12H8z M16 4H4v12', file:'M5 3h10l4 4v14H5z M14 3v5h5', plan:'M5 4h14v16H5z M9 9h6M9 13h6M9 17h4',
-  minus:'M5 12h14', focus:'M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5', restore:'M4 9h5V4m6 0v5h5M4 15h5v5m6 0v-5h5', link:'M10 7l2-2a4 4 0 1 1 6 6l-3 3m-1 3-2 2a4 4 0 1 1-6-6l3-3m-1 6 8-8',
+  copy:'M8 8h12v12H8z M16 4H4v12',
+  minus:'M5 12h14', focus:'M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5', restore:'M4 9h5V4m6 0v5h5M4 15h5v5m6 0v-5h5',
   sun:'M12 3v2m0 14v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M3 12h2m14 0h2M4.9 19.1l1.4-1.4m11.4-11.4 1.4-1.4M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0',
   moon:'M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a6.8 6.8 0 0 0 11 11z',
 };
 export function icon(name,size=18){
   if(name==='logo')return brandLogo(size);
   const ns='http://www.w3.org/2000/svg', svg=document.createElementNS(ns,'svg');
-  for(const [k,v] of Object.entries({viewBox:'0 0 24 24',width:size,height:size,fill:'none',stroke:'currentColor','stroke-width':1.65,'stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'}))svg.setAttribute(k,v);
+  for(const [k,v] of Object.entries({viewBox:'0 0 24 24',width:size,height:size,fill:'none',stroke:'currentColor','stroke-width':1.75,'stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'}))svg.setAttribute(k,v);
+  if(Object.hasOwn(richIcons,name)){svg.innerHTML=richIcons[name];return svg;}
   if(name==='left'||name==='panel'){
     const fill=document.createElementNS(ns,'rect');
     for(const [k,v] of Object.entries({class:'panel-fill',x:name==='left'?3:15,y:4,width:6,height:16,fill:'currentColor',stroke:'none',opacity:0}))fill.setAttribute(k,v);
     svg.append(fill);
   }
-  const path=document.createElementNS(ns,'path');path.setAttribute('d',paths[name]??paths.file);svg.append(path);return svg;
+  const path=document.createElementNS(ns,'path');path.setAttribute('d',paths[name]??paths.close);svg.append(path);return svg;
 }
 export function ib(name,label,onclick,props={}){return el('button',{type:'button',class:'icon-button',title:label,'aria-label':label,onclick,...props},icon(name));}
 export const btn=(text,onclick,kind='')=>el('button',{type:'button',class:`button ${kind}`,onclick},text);
