@@ -140,76 +140,221 @@ function buildProfileGraphData(courseEntries) {
 
 function layoutUniversalDAG(rawNodes, rawEdges) {
   if (!rawNodes.length) return { nodes: [], guides: [], bounds: { minX: -200, maxX: 200, minY: -150, maxY: 150 }, meta: '暂无概念数据' };
+  const byId = new Map(rawNodes.map(n => [n.id, n]));
   const ids = new Set(rawNodes.map(n => n.id));
   const reqParents = Object.fromEntries(rawNodes.map(n => [n.id, []]));
-  const reqDegree = Object.fromEntries(rawNodes.map(n => [n.id, 0]));
+  const reqChildren = Object.fromEntries(rawNodes.map(n => [n.id, []]));
+  const allAdj = Object.fromEntries(rawNodes.map(n => [n.id, []]));
+  const softAdj = Object.fromEntries(rawNodes.map(n => [n.id, []]));
+
   for (const e of rawEdges) {
-    if (e.type === 'requires' && ids.has(e.from) && ids.has(e.to)) {
+    if (!ids.has(e.from) || !ids.has(e.to) || e.from === e.to) continue;
+    allAdj[e.from].push(e.to);
+    allAdj[e.to].push(e.from);
+    if (e.type === 'requires') {
       reqParents[e.to].push(e.from);
-      reqDegree[e.from]++;
-      reqDegree[e.to]++;
+      reqChildren[e.from].push(e.to);
+    } else {
+      softAdj[e.from].push(e.to);
+      softAdj[e.to].push(e.from);
     }
   }
 
+  // 1. Split into undirected connected components so independent modules never tangle
+  const visited = new Set();
+  const components = [];
+  for (const n of rawNodes) {
+    if (visited.has(n.id)) continue;
+    const comp = [];
+    const queue = [n.id];
+    visited.add(n.id);
+    while (queue.length) {
+      const cur = queue.shift();
+      comp.push(byId.get(cur));
+      for (const nxt of allAdj[cur]) {
+        if (!visited.has(nxt)) { visited.add(nxt); queue.push(nxt); }
+      }
+    }
+    comp.sort((a, b) => (a.nodeIndex ?? 0) - (b.nodeIndex ?? 0));
+    components.push(comp);
+  }
+
+  // Group isolated singletons together into a clean compact block instead of scattering them
+  const multiComps = components.filter(c => c.length > 1);
+  const singletons = components.filter(c => c.length === 1).flat();
+  multiComps.sort((a, b) => b.length - a.length || ((a[0]?.nodeIndex ?? 0) - (b[0]?.nodeIndex ?? 0)));
+
+  const colGap = 215, rowGap = 98;
   const hasAnyReq = rawEdges.some(e => e.type === 'requires');
-  const depth = {};
-  const visiting = new Set();
-  const getDepth = (id) => {
-    if (depth[id] !== undefined) return depth[id];
-    if (visiting.has(id)) return 0;
-    visiting.add(id);
-    const ps = reqParents[id];
-    depth[id] = ps.length ? Math.max(...ps.map(getDepth)) + 1 : 0;
-    visiting.delete(id);
-    return depth[id];
+
+  // 2. Layout each connected component with ASAP + Pull-Right + 6-pass Barycenter sweep
+  const layoutComponent = (compNodes) => {
+    const cIds = new Set(compNodes.map(n => n.id));
+    const depth = {};
+    const visiting = new Set();
+    const getDepth = (id) => {
+      if (depth[id] !== undefined) return depth[id];
+      if (visiting.has(id)) return 0;
+      visiting.add(id);
+      const ps = reqParents[id].filter(p => cIds.has(p));
+      depth[id] = ps.length ? Math.max(...ps.map(getDepth)) + 1 : 0;
+      visiting.delete(id);
+      return depth[id];
+    };
+
+    const compHasReq = compNodes.some(n => reqParents[n.id].some(p => cIds.has(p)) || reqChildren[n.id].some(ch => cIds.has(ch)));
+    if (!compHasReq) {
+      // Pure contrasts/extends cluster (e.g. parallel anatomy module): spread cleanly in 2-3 columns
+      const colsCount = Math.min(3, Math.max(1, Math.ceil(Math.sqrt(compNodes.length))));
+      const perCol = Math.max(1, Math.ceil(compNodes.length / colsCount));
+      compNodes.forEach((n, i) => { depth[n.id] = Math.floor(i / perCol); });
+    } else {
+      compNodes.forEach(n => {
+        if (reqParents[n.id].some(p => cIds.has(p)) || reqChildren[n.id].some(ch => cIds.has(ch))) getDepth(n.id);
+      });
+      // Pull-right tightening: move parents closer to their earliest child to eliminate needless multi-column spans
+      const reqOrder = compNodes.filter(n => depth[n.id] !== undefined).sort((a, b) => depth[b.id] - depth[a.id]);
+      for (const n of reqOrder) {
+        const ch = reqChildren[n.id].filter(x => cIds.has(x) && depth[x] !== undefined);
+        if (ch.length) {
+          const minChildCol = Math.min(...ch.map(x => depth[x]));
+          if (minChildCol - 1 > depth[n.id]) depth[n.id] = minChildCol - 1;
+        }
+      }
+      // Place soft-only nodes next to their connected neighbors
+      for (let pass = 0; pass < 3; pass++) {
+        for (const n of compNodes) {
+          if (depth[n.id] !== undefined) continue;
+          const nbCols = softAdj[n.id].filter(x => cIds.has(x) && depth[x] !== undefined).map(x => depth[x]);
+          if (nbCols.length) depth[n.id] = Math.round(nbCols.reduce((a, b) => a + b, 0) / nbCols.length);
+        }
+      }
+      compNodes.forEach(n => { if (depth[n.id] === undefined) depth[n.id] = 0; });
+    }
+
+    const minC = Math.min(...Object.values(depth));
+    for (const id of Object.keys(depth)) depth[id] -= minC;
+    const maxC = Math.max(0, ...Object.values(depth));
+    const cols = Array.from({ length: maxC + 1 }, () => []);
+    compNodes.forEach((n, idx) => cols[depth[n.id]].push({ ...n, col: depth[n.id], _idx: idx }));
+    cols.forEach(col => col.sort((a, b) => (a.nodeIndex ?? 0) - (b.nodeIndex ?? 0) || a._idx - b._idx));
+
+    // Track fractional row rank for barycenter sweeping
+    const rankMap = new Map();
+    const syncRanks = () => {
+      for (const col of cols) {
+        const offset = -(col.length - 1) / 2;
+        col.forEach((n, i) => rankMap.set(n.id, offset + i));
+      }
+    };
+    syncRanks();
+
+    const barycenter = (n, dir) => {
+      let sum = 0, w = 0;
+      const primary = dir > 0 ? reqParents[n.id] : reqChildren[n.id];
+      for (const nb of primary) {
+        if (cIds.has(nb) && rankMap.has(nb) && depth[nb] !== depth[n.id]) { sum += rankMap.get(nb) * 2.2; w += 2.2; }
+      }
+      for (const nb of softAdj[n.id]) {
+        if (cIds.has(nb) && rankMap.has(nb)) { sum += rankMap.get(nb) * 0.9; w += 0.9; }
+      }
+      return w > 0 ? sum / w : (rankMap.get(n.id) ?? 0);
+    };
+
+    for (let sweep = 0; sweep < 6; sweep++) {
+      // Left -> right
+      for (let c = 1; c <= maxC; c++) {
+        cols[c].sort((a, b) => barycenter(a, 1) - barycenter(b, 1) || (a.nodeIndex ?? 0) - (b.nodeIndex ?? 0));
+        syncRanks();
+      }
+      // Right -> left
+      for (let c = maxC - 1; c >= 0; c--) {
+        cols[c].sort((a, b) => barycenter(a, -1) - barycenter(b, -1) || (a.nodeIndex ?? 0) - (b.nodeIndex ?? 0));
+        syncRanks();
+      }
+    }
+
+    const maxRows = Math.max(1, ...cols.map(c => c.length));
+    const width = Math.max(1, maxC) * colGap;
+    const height = Math.max(1, maxRows - 1) * rowGap;
+    const placed = [];
+    cols.forEach((col, c) => {
+      const startY = -((col.length - 1) * rowGap) / 2;
+      col.forEach((n, i) => {
+        placed.push({ ...n, col: c, lx: c * colGap, ly: startY + i * rowGap });
+      });
+    });
+    return { nodes: placed, colCount: maxC + 1, width, height, compHasReq };
   };
 
-  if (!hasAnyReq) {
-    const colsCount = Math.min(5, Math.max(2, Math.ceil(Math.sqrt(rawNodes.length * 1.4))));
-    const perCol = Math.max(1, Math.ceil(rawNodes.length / colsCount));
-    rawNodes.forEach((n, idx) => { depth[n.id] = Math.floor(idx / perCol); });
+  const blocks = multiComps.map(layoutComponent);
+  if (singletons.length) {
+    const colsCount = Math.min(4, Math.max(1, Math.ceil(Math.sqrt(singletons.length))));
+    const rowsCount = Math.ceil(singletons.length / colsCount);
+    const placed = singletons.map((n, i) => {
+      const c = i % colsCount, r = Math.floor(i / colsCount);
+      return { ...n, col: c, lx: c * colGap, ly: (r - (rowsCount - 1) / 2) * rowGap };
+    });
+    blocks.push({ nodes: placed, colCount: colsCount, width: Math.max(0, colsCount - 1) * colGap, height: Math.max(0, rowsCount - 1) * rowGap, compHasReq: false });
+  }
+
+  // 3. Arrange component blocks: stack vertically for deep DAGs, or wrap into a 2-column grid for wide/parallel courses (e.g. anatomy)
+  const blockGapY = 128, blockGapX = 180;
+  const totalStackH = blocks.reduce((s, b) => s + b.height + blockGapY, 0);
+  const maxBlockW = Math.max(colGap, ...blocks.map(b => b.width));
+  const useGridBlocks = blocks.length >= 3 && totalStackH > maxBlockW * 1.45;
+
+  const placedAll = [];
+  let guides = [];
+
+  if (useGridBlocks) {
+    const gridCols = blocks.length >= 5 ? 3 : 2;
+    const colHeights = Array(gridCols).fill(0);
+    const colWidths = Array(gridCols).fill(0);
+    const assignments = blocks.map(b => {
+      let best = 0;
+      for (let i = 1; i < gridCols; i++) if (colHeights[i] < colHeights[best]) best = i;
+      const yTop = colHeights[best];
+      colHeights[best] += b.height + blockGapY;
+      colWidths[best] = Math.max(colWidths[best], b.width);
+      return { block: b, gc: best, yTop };
+    });
+    const colX = [0];
+    for (let i = 1; i < gridCols; i++) colX[i] = colX[i - 1] + colWidths[i - 1] + blockGapX;
+    for (const { block, gc, yTop } of assignments) {
+      const cy = yTop + block.height / 2;
+      for (const n of block.nodes) {
+        const tx = colX[gc] + n.lx, ty = cy + n.ly;
+        placedAll.push({ ...n, tx, ty, x: tx, y: ty, vx: 0, vy: 0 });
+      }
+    }
   } else {
-    rawNodes.forEach(n => { if (reqDegree[n.id] > 0) getDepth(n.id); });
-    const maxConn = Math.max(1, ...Object.values(depth));
-    const maxNodeIdx = Math.max(1, ...rawNodes.map(n => n.nodeIndex ?? 0));
-    rawNodes.forEach(n => {
-      if (depth[n.id] === undefined) depth[n.id] = Math.round(((n.nodeIndex ?? 0) / maxNodeIdx) * maxConn);
-    });
+    let cursorY = 0;
+    for (const block of blocks) {
+      const cy = cursorY + block.height / 2;
+      for (const n of block.nodes) {
+        const tx = n.lx, ty = cy + n.ly;
+        placedAll.push({ ...n, tx, ty, x: tx, y: ty, vx: 0, vy: 0 });
+      }
+      cursorY += block.height + blockGapY;
+    }
+    const maxCol = Math.max(0, ...placedAll.map(n => n.col ?? 0));
+    const ys = placedAll.map(n => n.ty);
+    const minY = Math.min(...ys) - 65, maxY = Math.max(...ys) + 65;
+    guides = Array.from({ length: maxCol + 1 }, (_, c) => ({
+      type: 'col', x: c * colGap, y1: minY + 18, y2: maxY - 12,
+      label: hasAnyReq ? `L${c + 1}` : `阶段 ${c + 1}`,
+    }));
   }
 
-  const maxCol = Math.max(0, ...Object.values(depth));
-  const cols = Array.from({ length: maxCol + 1 }, () => []);
-  rawNodes.forEach((n, idx) => cols[depth[n.id]].push({ ...n, col: depth[n.id], _idx: idx }));
-
-  const colGap = 210, rowGap = 94, posY = {};
-  const placeCol = (colArr, c) => {
-    const startY = -((colArr.length - 1) * rowGap) / 2;
-    colArr.forEach((n, idx) => {
-      n.tx = c * colGap;
-      n.ty = startY + idx * rowGap;
-      posY[n.id] = n.ty;
-    });
-  };
-  cols[0].sort((a, b) => (a.nodeIndex - b.nodeIndex) || (a._idx - b._idx));
-  placeCol(cols[0], 0);
-  for (let c = 1; c <= maxCol; c++) {
-    cols[c].sort((a, b) => {
-      const pA = reqParents[a.id], pB = reqParents[b.id];
-      const avgA = pA.length ? pA.reduce((s, p) => s + (posY[p] ?? 0), 0) / pA.length : a.nodeIndex * 30;
-      const avgB = pB.length ? pB.reduce((s, p) => s + (posY[p] ?? 0), 0) / pB.length : b.nodeIndex * 30;
-      return avgA - avgB || a.nodeIndex - b.nodeIndex;
-    });
-    placeCol(cols[c], c);
-  }
-
-  const placed = cols.flat().map(n => ({ ...n, x: n.tx, y: n.ty, vx: 0, vy: 0 }));
-  const xs = placed.map(n => n.tx), ys = placed.map(n => n.ty);
+  const xs = placedAll.map(n => n.tx), ys = placedAll.map(n => n.ty);
   const minY = Math.min(...ys) - 65, maxY = Math.max(...ys) + 65;
+  const layerCount = useGridBlocks ? blocks.length : (Math.max(0, ...placedAll.map(n => n.col ?? 0)) + 1);
   return {
-    nodes: placed,
-    guides: cols.map((_, c) => ({ type: 'col', x: c * colGap, y1: minY + 18, y2: maxY - 12, label: hasAnyReq ? `L${c + 1}` : `阶段 ${c + 1}` })),
-    bounds: { minX: Math.min(...xs) - 95, maxX: Math.max(...xs) + 95, minY: minY - 25, maxY: maxY + 25 },
-    meta: `${placed.length} 个概念 · ${rawEdges.length} 条关系 · ${maxCol + 1} 层`,
+    nodes: placedAll,
+    guides,
+    bounds: { minX: Math.min(...xs) - 105, maxX: Math.max(...xs) + 105, minY: minY - 25, maxY: maxY + 25 },
+    meta: `${placedAll.length} 个概念 · ${rawEdges.length} 条关系 · ${useGridBlocks ? `${layerCount} 个知识模块` : `${layerCount} 层`}`,
   };
 }
 
@@ -357,20 +502,22 @@ function edgePath(a, b, isDag) {
   if (!isDag) {
     return `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} L ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
   }
+  const dxRaw = b.x - a.x;
   const colSpan = Math.abs((b.col ?? 0) - (a.col ?? 0));
-  if (colSpan === 0) {
-    const bend = Math.min(60, 30 + Math.abs(b.y - a.y) * 0.25);
+  if (Math.abs(dxRaw) < 12 || colSpan === 0) {
+    const bend = Math.min(54, 26 + Math.abs(b.y - a.y) * 0.22);
     const mx = Math.max(a.x, b.x) + bend, my = (a.y + b.y) / 2;
     return `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} Q ${mx.toFixed(1)} ${my.toFixed(1)}, ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
   }
   if (colSpan > 1) {
-    const dir = (a.y + b.y) >= 0 ? 1 : -1;
-    const lift = dir * (28 + colSpan * 18);
-    const cx1 = a.x + (b.x - a.x) * 0.35, cx2 = a.x + (b.x - a.x) * 0.65;
+    // Route multi-column edges gently above (avoids slicing through node labels placed underneath dots)
+    const lift = -(26 + Math.min(3, colSpan) * 16);
+    const cx1 = a.x + dxRaw * 0.34, cx2 = a.x + dxRaw * 0.66;
     return `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} C ${cx1.toFixed(1)} ${(a.y + lift).toFixed(1)}, ${cx2.toFixed(1)} ${(b.y + lift).toFixed(1)}, ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
   }
-  const dx = Math.max(40, Math.abs(b.x - a.x) * 0.45);
-  return `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} C ${(a.x + dx).toFixed(1)} ${a.y.toFixed(1)}, ${(b.x - dx).toFixed(1)} ${b.y.toFixed(1)}, ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
+  const sx = dxRaw >= 0 ? 1 : -1;
+  const dx = Math.max(36, Math.abs(dxRaw) * 0.44);
+  return `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} C ${(a.x + sx * dx).toFixed(1)} ${a.y.toFixed(1)}, ${(b.x - sx * dx).toFixed(1)} ${b.y.toFixed(1)}, ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
 }
 
 export function knownSetView(container, tab, ctx) {
@@ -823,7 +970,9 @@ export function knownSetView(container, tab, ctx) {
         const mf = filter === 'all' || a.status === filter || b.status === filter;
         const mc = !focusId || e.from === focusId || e.to === focusId;
         if (isDag) {
-          path.setAttribute('opacity', mf && mc ? (focusId ? '0.72' : String(baseOp)) : '0.05');
+          const isLongSpan = Math.abs((b.col ?? 0) - (a.col ?? 0)) > 1;
+          const restOp = isLongSpan ? (baseOp * 0.62).toFixed(2) : String(baseOp);
+          path.setAttribute('opacity', mf && mc ? (focusId ? '0.78' : restOp) : '0.05');
         } else {
           const isQuietEdge = a.status === 'unseen' && b.status === 'unseen';
           const hi = Boolean(focusId && mf && mc);
