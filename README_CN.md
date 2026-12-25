@@ -1,5 +1,11 @@
 <div align="center">
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="web/assets/brand/dark/knowgent-logo.png">
+  <source media="(prefers-color-scheme: light)" srcset="web/assets/brand/light/knowgent-logo.png">
+  <img alt="Knowgent" src="web/assets/brand/light/knowgent-logo.png" width="88">
+</picture>
+
 # Knowgent
 
 **面向长期学习的本地多 Agent 教学工作台。**
@@ -11,14 +17,14 @@
 
 </div>
 
-<!--
-将你的高清截图放到 assets/ 后取消注释即可展示：
 ![Knowgent 工作台](assets/workbench.png)
-*主教学工作台：左侧教学与节点树、中间主对话、右侧分屏侧聊。*
+*主教学工作台：左侧教学与节点树、中间苏格拉底式节点教学与概念掌握徽章、右侧反色分屏侧聊。*
 
 ![Known Set 概念图谱](assets/known-set.png)
-*Known Set 概念依赖图谱与实时掌握状态追踪。*
--->
+*单课程 Known Set 概念依赖图谱：多层 DAG 拓扑布局与实时掌握状态追踪。*
+
+![个人知识画像星图](assets/known-set-star.png)
+*跨课程个人知识画像星图（深色模式）：汇总多门学科的概念掌握沉淀。*
 
 ---
 

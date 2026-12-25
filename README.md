@@ -1,5 +1,11 @@
 <div align="center">
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="web/assets/brand/dark/knowgent-logo.png">
+  <source media="(prefers-color-scheme: light)" srcset="web/assets/brand/light/knowgent-logo.png">
+  <img alt="Knowgent" src="web/assets/brand/light/knowgent-logo.png" width="88">
+</picture>
+
 # Knowgent
 
 **Local-first multi-agent teaching workbench for long-term learning.**
@@ -13,14 +19,14 @@
 
 > **Note**: The Web UI is currently in Chinese; English UI localization is on the roadmap (PRs welcome). The agent adapts to the language you converse in.
 
-<!--
-Add your screenshots to assets/ and uncomment:
 ![Knowgent Workbench](assets/workbench.png)
-*Main teaching workspace with split-pane side chat and route navigator.*
+*Main teaching workspace paired with an isolated split-pane side chat and live concept mastery badges.*
 
 ![Known Set Concept Graph](assets/known-set.png)
-*Interactive Known Set DAG tracking real-time concept mastery across courses.*
--->
+*Per-course Known Set DAG tracking prerequisite dependencies and mastery states across layers.*
+
+![Personal Knowledge Star Map](assets/known-set-star.png)
+*Cross-course Personal Knowledge Star Map (Dark mode) aggregating concept mastery across subjects.*
 
 ---
 
