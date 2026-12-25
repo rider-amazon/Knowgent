@@ -141,8 +141,9 @@ export class TeachingBackend {
         for(const paused of tests.filter(t=>t.status==='paused'))this.scheduler.edit(paused.id,paused.revision,undefined,true);
         this.scheduler.resume(id);
         if(!c.draft)return this.scheduler.enqueue(id,'',c,this.settings.get().model);
-        const task=this.scheduler.enqueue(id,'',{type:c.type,requestId:c.requestId,confirm:c.confirm,usesDraftKey:true},c.draft.selection);
-        this.connectionTestKeys.set(c.requestId!,c.draft.apiKey.trim());
+        const draftKey=c.draft.apiKey?.trim();
+        const task=this.scheduler.enqueue(id,'',{type:c.type,requestId:c.requestId,confirm:c.confirm,...(draftKey?{usesDraftKey:true}:{})},c.draft.selection);
+        if(draftKey)this.connectionTestKeys.set(c.requestId!,draftKey);
         return task;
       }
       case 'teaching.rename':{

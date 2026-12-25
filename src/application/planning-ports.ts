@@ -15,7 +15,8 @@ export interface CoursePlanner {
   readonly fixture: boolean;
   generate(input: LearningRequest): Promise<unknown>;
 }
-export interface ModelSelection { provider: string; model: string }
+export type ModelProtocol = 'openai-completions' | 'openai-responses' | 'anthropic-messages' | 'google-generative-ai';
+export interface ModelSelection { provider: string; model: string; api?: ModelProtocol; baseUrl?: string }
 export interface PlanningCoordinator {
   courses(): CourseView[];
   create(input: LearningRequest): PlanningView;

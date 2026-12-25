@@ -5,8 +5,9 @@ const id=Type.String({minLength:1,maxLength:4000,pattern:'\\S'}), text=Type.Stri
 const req={requestId:Type.Optional(id)};
 const target=Type.Union([Type.Literal('draft'),Type.Literal('proposal')]);
 const choices=Type.Record(Type.String(),Type.Union([Type.Literal('keep'),Type.Literal('revalidate')]));
-const settingsProvider=Type.Union([Type.Literal('deepseek'),Type.Literal('groq'),Type.Literal('glm'),Type.Literal('modelscope')]);
-const modelSelection=Type.Object({provider:settingsProvider,model:id},opt);
+const settingsProvider=Type.Union([Type.Literal('custom'),Type.Literal('deepseek'),Type.Literal('groq'),Type.Literal('glm'),Type.Literal('modelscope')]);
+const modelProtocol=Type.Union([Type.Literal('openai-completions'),Type.Literal('openai-responses'),Type.Literal('anthropic-messages'),Type.Literal('google-generative-ai')]);
+const modelSelection=Type.Object({provider:settingsProvider,model:id,api:Type.Optional(modelProtocol),baseUrl:Type.Optional(id)},opt);
 const apiKey=Type.String({minLength:1,maxLength:4096,pattern:'\\S'});
 export const BackendCommandSchema=Type.Union([CommandSchema,
   Type.Object({...req,type:Type.Literal('teaching.create'),title:text,workspace:id},opt),
@@ -25,7 +26,7 @@ export const BackendCommandSchema=Type.Union([CommandSchema,
   Type.Object({...req,type:Type.Literal('file.revoke'),sessionId:id,path:id},opt),
   Type.Object({...req,type:Type.Literal('message.attach'),sessionId:id,text,files:Type.Array(id,{minItems:1,maxItems:10})},opt),
   Type.Object({...req,type:Type.Literal('settings.update'),expectedRevision:rev,patch:Type.Object({themeStyle:Type.Optional(Type.Union([Type.Literal('vercel'),Type.Literal('caffeine')])),theme:Type.Optional(Type.Union([Type.Literal('system'),Type.Literal('light'),Type.Literal('dark')])),concurrency:Type.Optional(Type.Integer({minimum:1,maximum:16})),model:Type.Optional(modelSelection)},opt),apiKey:Type.Optional(apiKey),apiKeyProvider:Type.Optional(settingsProvider)},opt),
-  Type.Object({...req,type:Type.Literal('settings.test'),confirm:Type.Literal(true),draft:Type.Optional(Type.Object({selection:modelSelection,apiKey},opt))},opt),
+  Type.Object({...req,type:Type.Literal('settings.test'),confirm:Type.Literal(true),draft:Type.Optional(Type.Object({selection:modelSelection,apiKey:Type.Optional(apiKey)},opt))},opt),
   Type.Object({...req,type:Type.Literal('teaching.rename'),courseId:id,title:Type.String({minLength:1,maxLength:100,pattern:'\\S'})},opt),
   Type.Object({...req,type:Type.Literal('teaching.delete'),courseId:id,confirm:Type.Literal(true)},opt),
   Type.Object({...req,type:Type.Literal('session.rename'),sessionId:id,name:Type.String({minLength:1,maxLength:100,pattern:'\\S'})},opt),

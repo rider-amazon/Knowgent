@@ -1,7 +1,37 @@
 import { join } from 'node:path';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
-import type { ModelSelection } from '../application/planning-ports.ts';
+import type { ModelProtocol, ModelSelection } from '../application/planning-ports.ts';
 import { ApplicationError } from '../application/errors.ts';
+
+export const MODEL_PROTOCOLS: readonly ModelProtocol[] = [
+  'openai-completions',
+  'openai-responses',
+  'anthropic-messages',
+  'google-generative-ai',
+];
+
+export function isLocalBaseUrl(baseUrl: string): boolean {
+  try {
+    const { hostname } = new URL(baseUrl);
+    return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1' || hostname === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
+export function normalizeBaseUrl(raw: string): string {
+  const trimmed = raw.trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new ApplicationError('INVALID_INPUT', 'API Base URL 格式无效，请填写完整的 http(s):// 地址。');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new ApplicationError('INVALID_INPUT', 'API Base URL 仅支持 http 或 https 协议。');
+  }
+  return trimmed.replace(/\/+$/, '');
+}
 
 export async function createModelRuntime(root: string) {
   const runtime = await ModelRuntime.create({ authPath: join(root, 'auth.json'), modelsPath: join(root, 'models.json'), allowModelNetwork: false, refreshOnCreate: false });
@@ -44,6 +74,41 @@ export async function createModelRuntime(root: string) {
 
 export async function configuredModel(root: string, selection: ModelSelection, apiKey?: string) {
   const runtime = await createModelRuntime(root);
+  if (selection.api && selection.baseUrl) {
+    if (!MODEL_PROTOCOLS.includes(selection.api)) {
+      throw new ApplicationError('INVALID_INPUT', `不支持的模型协议：${selection.api}`);
+    }
+    const baseUrl = normalizeBaseUrl(selection.baseUrl);
+    const providerId = selection.provider || 'custom';
+    const isOpenAi = selection.api === 'openai-completions' || selection.api === 'openai-responses';
+    const localEndpoint = isLocalBaseUrl(baseUrl);
+    runtime.registerProvider(providerId, {
+      name: providerId,
+      api: selection.api,
+      baseUrl,
+      ...(localEndpoint ? { apiKey: 'local' } : {}),
+      ...(isOpenAi ? { authHeader: true } : {}),
+      models: [{
+        id: selection.model,
+        name: selection.model,
+        reasoning: true,
+        input: ['text'],
+        contextWindow: 128000,
+        maxTokens: 16384,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        ...(selection.api === 'openai-completions'
+          ? { compat: { supportsStore: false, supportsDeveloperRole: false, maxTokensField: 'max_tokens' as const, supportsStrictMode: false, supportsLongCacheRetention: false } }
+          : {}),
+      }],
+    });
+    const customModel = runtime.getModel(providerId, selection.model);
+    if (!customModel) throw new ApplicationError('MODEL_NOT_CONFIGURED', '无法注册自定义模型，请检查模型名称与协议配置。');
+    const resolvedKey = apiKey?.trim() || undefined;
+    if (!await runtime.getAuth(customModel, { apiKey: resolvedKey })) {
+      throw new ApplicationError('MODEL_NOT_CONFIGURED', '未配置 API Key，请在设置中填写 API Key（本地模型端点如 localhost 可留空）。');
+    }
+    return { runtime, model: customModel };
+  }
   const catalogModel = runtime.getModel(selection.provider, selection.model);
   if (!catalogModel) throw new ApplicationError('MODEL_NOT_CONFIGURED', '所选 provider/model 不在当前 Pi 模型目录中，请检查配置。');
   let model = catalogModel;

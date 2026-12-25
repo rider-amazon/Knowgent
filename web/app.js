@@ -538,65 +538,119 @@ async function toggleTheme(){
 function applyTheme(value,style='vercel'){document.documentElement.dataset.theme=value??'system';document.documentElement.dataset.themeStyle=style;syncBrandTheme();syncThemeToggle();}
 async function showSettings(){
   if(!connected){showConnect();return;}settings=await query({type:'settings.get'});
-  const labels={deepseek:'DeepSeek',groq:'Groq',glm:'GLM（智谱）',modelscope:'魔搭 ModelScope'};
-  const provider=el('select',{'aria-label':'模型供应商'},Object.entries(labels).map(([value,label])=>el('option',{value},label)));
-  provider.value=Object.hasOwn(labels,settings.model?.provider)?settings.model.provider:'deepseek';
+  const protocols=[
+    ['openai-completions','OpenAI Chat Completions (兼容)'],
+    ['openai-responses','OpenAI Responses API'],
+    ['anthropic-messages','Anthropic Messages'],
+    ['google-generative-ai','Google Gemini API'],
+  ];
+  const protocolLabel=Object.fromEntries(protocols);
+  const presets={
+    custom:{label:'自定义',api:'',baseUrl:'',placeholder:'例如 gpt-4.1 / deepseek-chat'},
+    openai:{label:'OpenAI',api:'openai-completions',baseUrl:'https://api.openai.com/v1',placeholder:'例如 gpt-4.1'},
+    deepseek:{label:'DeepSeek',api:'openai-completions',baseUrl:'https://api.deepseek.com/v1',placeholder:'例如 deepseek-chat'},
+    anthropic:{label:'Anthropic Claude',api:'anthropic-messages',baseUrl:'https://api.anthropic.com',placeholder:'例如 claude-sonnet-4-5'},
+    google:{label:'Google Gemini',api:'google-generative-ai',baseUrl:'https://generativelanguage.googleapis.com/v1beta',placeholder:'例如 gemini-2.5-pro'},
+    glm:{label:'智谱 GLM',api:'openai-completions',baseUrl:'https://open.bigmodel.cn/api/paas/v4',placeholder:'例如 glm-4.7-flash'},
+    modelscope:{label:'魔搭 ModelScope',api:'openai-completions',baseUrl:'https://api-inference.modelscope.cn/v1',placeholder:'例如 deepseek-ai/DeepSeek-V4.1-Flash'},
+    ollama:{label:'Ollama (本地)',api:'openai-completions',baseUrl:'http://localhost:11434/v1',placeholder:'例如 qwen2.5:14b'},
+  };
+  const legacyDefaults={
+    deepseek:{api:'openai-completions',baseUrl:'https://api.deepseek.com/v1'},
+    groq:{api:'openai-completions',baseUrl:'https://api.groq.com/openai/v1'},
+    glm:{api:'openai-completions',baseUrl:'https://open.bigmodel.cn/api/paas/v4'},
+    modelscope:{api:'openai-completions',baseUrl:'https://api-inference.modelscope.cn/v1'},
+  };
+  const savedModel=settings.model;
+  const initApi=savedModel?.api??legacyDefaults[savedModel?.provider]?.api??'openai-completions';
+  const initBaseUrl=savedModel?.baseUrl??legacyDefaults[savedModel?.provider]?.baseUrl??'';
+  const initModel=savedModel?.model??'';
   const themeStyle=el('select',{'aria-label':'主题风格'},[['vercel','Vercel'],['caffeine','Caffeine']].map(([value,label])=>el('option',{value,selected:value===(settings.themeStyle??'vercel')},label)));
   const theme=el('select',{'aria-label':'明暗模式'},[['system','跟随系统'],['light','浅色'],['dark','深色']].map(([value,label])=>el('option',{value,selected:value===settings.theme},label)));
   const concurrency=el('input',{type:'number',min:1,max:16,value:settings.concurrency,'aria-label':'最大并发请求'});
-  const model=el('select',{'aria-label':'模型 ID'}),secret=el('input',{type:'password',autocomplete:'off','aria-label':'API Key'});
-  const secretLabel=field('API Key',secret),status=el('p',{class:'muted small'}),grants=el('div',{class:'grant-list'});
+  const preset=el('select',{'aria-label':'快速填入预设'},Object.entries(presets).map(([value,p])=>el('option',{value},p.label)));
+  const matchedPreset=Object.entries(presets).find(([k,p])=>k!=='custom'&&p.api===initApi&&p.baseUrl===initBaseUrl)?.[0]??'custom';
+  preset.value=matchedPreset;
+  const protocol=el('select',{'aria-label':'模型协议'},protocols.map(([value,label])=>el('option',{value,selected:value===initApi},label)));
+  const baseUrlInput=el('input',{type:'url',value:initBaseUrl,placeholder:'https://api.openai.com/v1','aria-label':'API Base URL'});
+  const modelInput=el('input',{type:'text',value:initModel,placeholder:presets[matchedPreset].placeholder,'aria-label':'模型名称'});
+  const secret=el('input',{type:'password',autocomplete:'off','aria-label':'API Key'});
+  const status=el('p',{class:'muted small'}),grants=el('div',{class:'grant-list'});
   const resultLine=el('p',{class:'settings-test-result small',role:'status','aria-label':'最新连接测试结果'});
-  let loading=false,saving=false,pending=false,catalogVersion=0,cancelConfirmation,testError='';
-  const keyDrafts=new Map();
+  let saving=false,pending=false,cancelConfirmation,testError='';
   const latest=()=>[...tasks.values()].filter(t=>t.sessionId==='$connection-test').at(-1);
-  const hasTestInputs=()=>provider.value&&model.value&&secret.value.trim();
-  const refreshControls=()=>{test.disabled=loading||pending||!hasTestInputs()||['queued','running'].includes(latest()?.status);saveButton.disabled=loading||saving;};
+  const currentProvider=()=>secret.value.trim()?'custom':(settings.model?.provider||'custom');
+  const isLocalUrl=url=>{try{const h=new URL(url.trim()).hostname;return h==='localhost'||h==='127.0.0.1'||h==='::1'||h==='[::1]';}catch{return false;}};
+  const hasSavedKey=()=>{const p=settings.model?.provider;return Boolean((p&&settings.keyConfiguredByProvider?.[p])||settings.keyConfiguredByProvider?.custom||settings.keyConfigured);};
+  const hasTestInputs=()=>protocol.value&&baseUrlInput.value.trim()&&modelInput.value.trim()&&(secret.value.trim()||hasSavedKey()||isLocalUrl(baseUrlInput.value));
+  const refreshControls=()=>{test.disabled=pending||!hasTestInputs()||['queued','running'].includes(latest()?.status);saveButton.disabled=saving;};
   const update=()=>{
     const task=latest(),error=task?.result?.error,selection=task?.model;
     const message=testError||(!task?'尚未测试连接。':[
       task.result?.data?.connected?'连接成功':taskText[task.status],
-      selection?`${labels[selection.provider]??selection.provider} · ${selection.model}`:'',
+      selection?`${selection.model}${selection.api?` (${selection.api})`:''}`:'',
       typeof error==='string'?error:error?.message,
     ].filter(Boolean).join(' · '));
     resultLine.textContent=message;resultLine.title=message;refreshControls();
   };
-  function showKeyState(){const label=labels[provider.value];secretLabel.firstElementChild.textContent=`${label} API Key`;secret.setAttribute('aria-label',`${label} API Key`);secret.placeholder=settings.keyConfiguredByProvider?.[provider.value]?'已配置，测试请填写 Key':`输入 ${label} API Key`;}
-  function showSaved(){const selection=settings.model;status.textContent=selection?`当前已保存：${labels[selection.provider]??selection.provider} · ${selection.model}`:'尚未保存模型设置。';}
-  async function loadModels(){
-    const selectedProvider=provider.value,version=++catalogVersion;loading=true;showKeyState();model.replaceChildren(el('option',{value:''},'正在读取模型…'));model.disabled=true;refreshControls();
-    try{
-      const list=await query({type:'settings.models',provider:selectedProvider});if(version!==catalogVersion)return;
-      model.replaceChildren(el('option',{value:''},list.length?'请选择模型':'本地目录没有可用模型'),...list.map(m=>el('option',{value:m.id},m.name===m.id?m.id:`${m.name} · ${m.id}`)));
-      if(settings.model?.provider===selectedProvider&&list.some(m=>m.id===settings.model.model))model.value=settings.model.model;
-      else if(selectedProvider==='glm'&&list.some(m=>m.id==='glm-4.7-flash'))model.value='glm-4.7-flash';
-      else if(selectedProvider==='modelscope'&&list.some(m=>m.id==='deepseek-ai/DeepSeek-V4.1-Flash-1017'))model.value='deepseek-ai/DeepSeek-V4.1-Flash-1017';
-      else if(settings.model?.provider===selectedProvider&&settings.model.model)status.textContent='已保存的模型不在本地目录，请重新选择。';
-    }catch{if(version===catalogVersion){model.replaceChildren(el('option',{value:''},'模型目录读取失败'));status.textContent='无法读取模型目录，请重新打开设置。';}}
-    finally{if(version===catalogVersion){loading=false;model.disabled=false;refreshControls();}}
+  function showKeyState(){secret.placeholder=hasSavedKey()?'已配置，留空保持不变；输入新值则更新':'输入 API Key（本地模型如 Ollama 可留空）';}
+  function showSaved(){
+    const selection=settings.model;
+    if(!selection){status.textContent='尚未保存模型设置。';return;}
+    const proto=selection.api?` · ${protocolLabel[selection.api]??selection.api}`:'';
+    const url=selection.baseUrl?` · ${selection.baseUrl}`:'';
+    status.textContent=`当前已保存：${selection.model}${proto}${url}`;
   }
   const saveButton=btn('保存设置',act(async()=>{
-    const apiKey=secret.value.trim(),selectedProvider=provider.value;
-    if(!model.value&&(apiKey||(settings.model&&settings.model.provider!==selectedProvider)))throw new Error('请先选择该供应商的模型。');
-    const patch={themeStyle:themeStyle.value,theme:theme.value,concurrency:Number(concurrency.value),...(model.value?{model:{provider:selectedProvider,model:model.value}}:{})};
-    saving=true;themeStyle.disabled=theme.disabled=provider.disabled=model.disabled=secret.disabled=true;refreshControls();
-    try{settings=await command({type:'settings.update',expectedRevision:settings.revision,patch,...(apiKey?{apiKey,apiKeyProvider:selectedProvider}:{})});applyTheme(settings.theme,settings.themeStyle);showKeyState();showSaved();}
-    finally{saving=false;themeStyle.disabled=theme.disabled=provider.disabled=model.disabled=secret.disabled=false;refreshControls();}
+    const apiKey=secret.value.trim(),baseUrl=baseUrlInput.value.trim(),modelName=modelInput.value.trim(),api=protocol.value;
+    const hasModelFields=Boolean(baseUrl||modelName);
+    if(hasModelFields&&(!baseUrl||!modelName))throw new Error('请同时填写 API Base URL 和模型名称。');
+    const providerId=currentProvider();
+    const patch={themeStyle:themeStyle.value,theme:theme.value,concurrency:Number(concurrency.value),...(hasModelFields?{model:{provider:providerId,model:modelName,api,baseUrl}}:{})};
+    saving=true;themeStyle.disabled=theme.disabled=preset.disabled=protocol.disabled=baseUrlInput.disabled=modelInput.disabled=secret.disabled=true;refreshControls();
+    try{
+      settings=await command({type:'settings.update',expectedRevision:settings.revision,patch,...(apiKey?{apiKey,apiKeyProvider:providerId}:{})});
+      secret.value='';applyTheme(settings.theme,settings.themeStyle);showKeyState();showSaved();notice('设置已保存。');
+    }finally{saving=false;themeStyle.disabled=theme.disabled=preset.disabled=protocol.disabled=baseUrlInput.disabled=modelInput.disabled=secret.disabled=false;refreshControls();}
   }),'primary');
   const test=btn('测试模型连接',act(async()=>{
-    const selection={provider:provider.value,model:model.value};pending=true;refreshControls();
+    const selection={provider:currentProvider(),model:modelInput.value.trim(),api:protocol.value,baseUrl:baseUrlInput.value.trim()};
+    const draftKey=secret.value.trim();
+    pending=true;refreshControls();
     try{
-      if(!await confirmActionAfterSettings(`将向 ${labels[selection.provider]} 的 ${selection.model} 发出一次请求，可能产生费用。`))return;
-      if(!hasTestInputs()||provider.value!==selection.provider||model.value!==selection.model)throw new Error('请选择模型并填写 Key 后重新发起测试。');
-      testError='';const task=await command({type:'settings.test',confirm:true,draft:{selection,apiKey:secret.value.trim()}});rememberTask(task);
+      if(!await confirmActionAfterSettings(`将向 ${selection.baseUrl} 的 ${selection.model} 发出一次请求，可能产生费用。`))return;
+      if(!hasTestInputs())throw new Error('请填写协议、API Base URL、模型名称及 API Key 后重新发起测试。');
+      testError='';
+      const task=await command({type:'settings.test',confirm:true,draft:{selection,...(draftKey?{apiKey:draftKey}:{})}});
+      rememberTask(task);
     }catch(error){testError=error.message;}finally{pending=false;update();}
   }));
-  const dlg=modal('设置',el('div',{class:'form-stack'},field('主题风格',themeStyle),field('明暗模式',theme),field('最大并发请求',concurrency),field('模型供应商',provider),field('模型 ID',model),secretLabel,status,el('div',{class:'settings-tests'},test,resultLine),el('h3',{},'已授权文件'),grants),[btn('关闭',()=>dlg.close()),saveButton],()=>{secret.value='';keyDrafts.clear();cancelConfirmation?.();if(settingsTaskView===update)settingsTaskView=undefined;});
+  const dlg=modal('设置',el('div',{class:'form-stack'},
+    field('主题风格',themeStyle),
+    field('明暗模式',theme),
+    field('最大并发请求',concurrency),
+    field('快速填入预设',preset),
+    field('模型协议',protocol),
+    field('API Base URL',baseUrlInput),
+    field('模型名称',modelInput),
+    field('API Key',secret),
+    status,
+    el('div',{class:'settings-tests'},test,resultLine),
+    el('h3',{},'已授权文件'),
+    grants
+  ),[btn('关闭',()=>dlg.close()),saveButton],()=>{secret.value='';cancelConfirmation?.();if(settingsTaskView===update)settingsTaskView=undefined;});
   function confirmActionAfterSettings(text){const answer=el('div',{class:'inline-confirm'},el('p',{},text));return new Promise(resolve=>{const done=ok=>{answer.remove();cancelConfirmation=undefined;resolve(ok);};cancelConfirmation=()=>done(false);answer.append(btn('取消',()=>done(false)),btn('明确发起测试',()=>done(true),'primary'));resultLine.after(answer);});}
-  provider.onchange=()=>{cancelConfirmation?.();secret.value=keyDrafts.get(provider.value)??'';void loadModels();};
-  model.onchange=()=>{cancelConfirmation?.();refreshControls();};
-  secret.oninput=()=>{keyDrafts.set(provider.value,secret.value);refreshControls();};
-  settingsTaskView=update;showSaved();update();void loadModels();
+  preset.onchange=()=>{
+    cancelConfirmation?.();
+    const p=presets[preset.value];
+    if(p&&preset.value!=='custom'){protocol.value=p.api;baseUrlInput.value=p.baseUrl;modelInput.placeholder=p.placeholder;}
+    refreshControls();
+  };
+  protocol.onchange=()=>{cancelConfirmation?.();refreshControls();};
+  baseUrlInput.oninput=()=>{cancelConfirmation?.();refreshControls();};
+  modelInput.oninput=()=>{cancelConfirmation?.();refreshControls();};
+  secret.oninput=()=>{cancelConfirmation?.();refreshControls();};
+  settingsTaskView=update;showKeyState();showSaved();update();
   await Promise.allSettled([...sessions.values()].filter(s=>courses.get(s.courseId)?.workspace).map(async s=>{for(const grant of await query({type:'file.grants',sessionId:s.id})){const row=el('div',{class:'grant-row'},el('span',{},`${courses.get(s.courseId)?.title} · ${name(s)} · ${grant.path}`));row.append(ib('close','撤销文件授权',act(async()=>{await command({type:'file.revoke',sessionId:s.id,path:grant.path});row.remove();notice('已撤销授权。');})));grants.append(row);}}));
   if(!grants.childNodes.length)grants.append(el('p',{class:'muted small'},'没有已保存的授权。'));
 }

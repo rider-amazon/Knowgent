@@ -3,12 +3,12 @@ import { readFile, writeFile, rename, mkdir, unlink } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import type { SqliteLearningStore } from '../adapters/sqlite-learning-store.ts';
 import type { ModelSelection } from './planning-ports.ts';
-import { configuredModel, createModelRuntime } from '../adapters/pi-model.ts';
+import { configuredModel, createModelRuntime, MODEL_PROTOCOLS, normalizeBaseUrl } from '../adapters/pi-model.ts';
 import { ApplicationError } from './errors.ts';
 export interface Settings {themeStyle:'vercel'|'caffeine';theme:'system'|'light'|'dark';concurrency:number;model?:ModelSelection;revision:number}
-export type SettingsProvider='deepseek'|'groq'|'glm'|'modelscope';
+export type SettingsProvider='custom'|'deepseek'|'groq'|'glm'|'modelscope';
 function supportedProvider(provider:string):asserts provider is SettingsProvider {
-  if(!['deepseek','groq','glm','modelscope'].includes(provider))throw new ApplicationError('NOT_SUPPORTED','网页设置只支持 DeepSeek、Groq、GLM（智谱）和魔搭。');
+  if(!['custom','deepseek','groq','glm','modelscope'].includes(provider))throw new ApplicationError('NOT_SUPPORTED','不支持的模型供应商配置。');
 }
 function modelscopeConnectionFailure(message=''){
   const http=message.match(/\b[45]\d{2}\b/)?.[0];
@@ -48,12 +48,15 @@ export class LocalSettings {
   private async auth():Promise<Record<string,unknown>>{try{return JSON.parse(await readFile(join(this.root,'auth.json'),'utf8'));}catch(e){if((e as NodeJS.ErrnoException).code==='ENOENT')return {};throw new Error('认证文件无法读取。');}}
   async view(){
     const auth=await this.auth(),settings=this.get();
-    const keyConfiguredByProvider={deepseek:Boolean(auth.deepseek),groq:Boolean(auth.groq),glm:Boolean(auth.glm)||Boolean(process.env.ZHIPU_API_KEY),modelscope:Boolean(auth.modelscope)||Boolean(process.env.MODELSCOPE_API_KEY)};
-    return {...settings,keyConfigured:keyConfiguredByProvider.deepseek,keyConfiguredByProvider};
+    const keyConfiguredByProvider={custom:Boolean(auth.custom),deepseek:Boolean(auth.deepseek),groq:Boolean(auth.groq),glm:Boolean(auth.glm)||Boolean(process.env.ZHIPU_API_KEY),modelscope:Boolean(auth.modelscope)||Boolean(process.env.MODELSCOPE_API_KEY)};
+    const activeProvider=settings.model?.provider as SettingsProvider|undefined;
+    const keyConfigured=activeProvider?Boolean(keyConfiguredByProvider[activeProvider]):(keyConfiguredByProvider.custom||keyConfiguredByProvider.deepseek);
+    return {...settings,keyConfigured,keyConfiguredByProvider};
   }
   private catalog(){return createModelRuntime(this.root);}
   async models(provider:SettingsProvider='deepseek'){
     supportedProvider(provider);
+    if(provider==='custom')return [];
     return (await this.catalog()).getModels(provider).map(model=>({id:model.id,name:model.name}));
   }
   async update(revision:number,patch:Partial<Settings>,apiKey?:string,apiKeyProvider?:SettingsProvider):Promise<Settings>{
@@ -63,17 +66,28 @@ export class LocalSettings {
     if(patch.concurrency!==undefined&&(!Number.isInteger(patch.concurrency)||patch.concurrency<1||patch.concurrency>16))throw new ApplicationError('INVALID_INPUT','并发数应为1至16的整数。');
     if(patch.theme!==undefined&&!['system','light','dark'].includes(patch.theme))throw new ApplicationError('INVALID_INPUT','主题无效。');
     if(patch.themeStyle!==undefined&&!['vercel','caffeine'].includes(patch.themeStyle))throw new ApplicationError('INVALID_INPUT','主题风格无效。');
-    if(patch.model){supportedProvider(patch.model.provider);if(!(await this.catalog()).getModel(patch.model.provider,patch.model.model))throw new ApplicationError('MODEL_NOT_CONFIGURED','所选供应商的本地目录中没有此模型。');}
+    let normalizedModel=patch.model;
+    if(patch.model){
+      supportedProvider(patch.model.provider);
+      if(patch.model.provider==='custom'||patch.model.api||patch.model.baseUrl){
+        if(!patch.model.api||!MODEL_PROTOCOLS.includes(patch.model.api))throw new ApplicationError('INVALID_INPUT','请选择有效的模型协议。');
+        if(!patch.model.baseUrl?.trim())throw new ApplicationError('INVALID_INPUT','请填写 API Base URL。');
+        if(!patch.model.model?.trim())throw new ApplicationError('INVALID_INPUT','请填写模型名称。');
+        normalizedModel={provider:patch.model.provider,model:patch.model.model.trim(),api:patch.model.api,baseUrl:normalizeBaseUrl(patch.model.baseUrl)};
+      }else{
+        if(!(await this.catalog()).getModel(patch.model.provider,patch.model.model))throw new ApplicationError('MODEL_NOT_CONFIGURED','所选供应商的本地目录中没有此模型。');
+      }
+    }
     if(apiKeyProvider&&(!apiKey||(patch.model&&apiKeyProvider!==patch.model.provider)))throw new ApplicationError('INVALID_INPUT','密钥必须对应所选供应商。');
     if(this.get().revision!==revision)throw new ApplicationError('CONFLICT','设置已更新。');
     if(apiKey!==undefined){
       if(!apiKey.trim()||apiKey.length>4096)throw new ApplicationError('INVALID_INPUT','密钥格式无效。');
-      const provider=apiKeyProvider??patch.model?.provider??'deepseek';supportedProvider(provider);
+      const provider=apiKeyProvider??patch.model?.provider??'custom';supportedProvider(provider);
       const auth=await this.auth();auth[provider]={type:'api_key',key:apiKey.trim()};await mkdir(this.root,{recursive:true});
       const stage=join(this.root,`.auth-${randomUUID()}.tmp`);await writeFile(stage,JSON.stringify(auth),{mode:0o600,flag:'wx'});
       try{await rename(stage,join(this.root,'auth.json'));}finally{await unlink(stage).catch(()=>{});}
     }
-    const value:Settings={...before,...patch,revision:revision+1};this.store.put('settings','global','',value);return value;
+    const value:Settings={...before,...patch,...(normalizedModel?{model:normalizedModel}:{}),revision:revision+1};this.store.put('settings','global','',value);return value;
     } finally {this.updating=false;}
   }
   async test(selected:ModelSelection|undefined,apiKey?:string){
@@ -82,10 +96,11 @@ export class LocalSettings {
     const response=await runtime.completeSimple(model,{messages:[
       {role:'system',content:'You are a teaching assistant. Reply briefly.',timestamp:Date.now()},
       {role:'user',content:'Reply OK.',timestamp:Date.now()},
-    ]},{apiKey,maxTokens:['glm','modelscope'].includes(selected.provider)?64:16,signal:AbortSignal.timeout(selected.provider==='modelscope'?60000:selected.provider==='glm'?30000:15000)});
+    ]},{apiKey:apiKey?.trim()||undefined,maxTokens:['custom','glm','modelscope'].includes(selected.provider)?64:16,signal:AbortSignal.timeout(selected.provider==='modelscope'?60000:selected.provider==='glm'||selected.provider==='custom'?30000:15000)});
     if(response.stopReason==='aborted')throw new ApplicationError('RUNTIME_ERROR','连接测试超时或已中断。');
     if(response.stopReason==='error'){
-      throw new ApplicationError('RUNTIME_ERROR',selected.provider==='glm'?glmConnectionFailure(response.errorMessage):selected.provider==='modelscope'?modelscopeConnectionFailure(response.errorMessage):'连接测试失败，请检查密钥、模型权限或网络。');
+      const http=response.errorMessage?.match(/\b[45]\d{2}\b/)?.[0];
+      throw new ApplicationError('RUNTIME_ERROR',selected.provider==='glm'?glmConnectionFailure(response.errorMessage):selected.provider==='modelscope'?modelscopeConnectionFailure(response.errorMessage):`连接测试失败${http?`（HTTP ${http}）`:''}，请检查协议、Base URL、模型名称、API Key 或网络。`);
     }
     if(selected.provider==='glm'&&(response.stopReason!=='stop'||!response.content.some(c=>c.type==='text'&&c.text.trim())))throw new ApplicationError('RUNTIME_ERROR','GLM 未返回完整文本，连接测试未通过，请重试或检查模型权限。');
     if(selected.provider==='modelscope'&&(response.stopReason!=='stop'||!response.content.some(c=>c.type==='text'&&c.text.trim())))throw new ApplicationError('RUNTIME_ERROR','魔搭模型未返回完整文本，连接测试未通过，请重试或检查模型能力。');
