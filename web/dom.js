@@ -24,10 +24,10 @@ const richIcons={
   link:'<path d="M10 14L14 10"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.7"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.7" fill="currentColor" fill-opacity=".12"/><circle cx="12" cy="12" r="1.65" fill="currentColor" stroke="none"/>',
   pin:'<g transform="rotate(32 12 12)"><path d="M8.5 3H15.5V5L14 6V10L17 13V15H7V13L10 10V6L8.5 5Z" fill="currentColor" fill-opacity=".12"/><path d="M12 15V22"/></g>',
   plan:'<path d="M8 4H5.5Q4 4 4 5.5V19.5Q4 21 5.5 21H18.5Q20 21 20 19.5V5.5Q20 4 18.5 4H16"/><rect x="8" y="2.5" width="8" height="4" rx="1.3" fill="currentColor" fill-opacity=".12"/><path d="M8 11H10M13 11H16M8 16H10M13 16H16"/>',
+  gear:'<path d="M10.033 4.659L10.449 2.729L13.551 2.729L13.967 4.659L15.8 5.418L17.459 4.347L19.653 6.541L18.582 8.2L19.341 10.033L21.271 10.449L21.271 13.551L19.341 13.967L18.582 15.8L19.653 17.459L17.459 19.653L15.8 18.582L13.967 19.341L13.551 21.271L10.449 21.271L10.033 19.341L8.2 18.582L6.541 19.653L4.347 17.459L5.418 15.8L4.659 13.967L2.729 13.551L2.729 10.449L4.659 10.033L5.418 8.2L4.347 6.541L6.541 4.347L8.2 5.418Z"/><circle cx="12" cy="12" r="3.4"/>',
 };
 const paths={
   plus:'M12 5v14M5 12h14',
-  gear:'M9 3h6l1 3 3 1 2 4-2 3v3l-4 3-3-1-3 1-4-3v-3l-2-3 2-4 3-1z M15 12a3 3 0 1 0-6 0 3 3 0 1 0 6 0',
   close:'m6 6 12 12M18 6 6 18', more:'M5 12h1m5 0h1m5 0h1', down:'m6 9 6 6 6-6', right:'m9 6 6 6-6 6', up:'m6 12 6-6 6 6m-6-6v13',
   panel:'M3 4h18v16H3z M15 4v16', left:'M3 4h18v16H3z M9 4v16',
   stop:'M6 6h12v12H6z',
