@@ -12,6 +12,8 @@ auth.json
 *.key
 
 # Experiment runtime data, conversations and generated outputs
+docs/
+experiments/
 artifacts/
 *.sqlite
 *.sqlite-wal

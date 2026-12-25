@@ -1,15 +1,13 @@
 {
   "name": "knowgent",
   "version": "0.1.0",
-  "private": true,
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "start:backend": "node src/web/main.ts",
     "start": "node src/main.ts",
     "check": "tsc --noEmit",
-    "test": "vitest run",
-    "test:glm": "node experiments/live-glm/smoke.mjs",
-    "test:modelscope": "node experiments/live-modelscope/smoke.mjs"
+    "test": "vitest run"
   },
   "dependencies": {
     "@earendil-works/pi-ai": "1.2.0",
