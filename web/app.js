@@ -180,7 +180,7 @@ function removeLocal(courseId,sessionId){
   ui.side=ui.side.filter(t=>!ids.has(t.sessionId)&&(sessionId||t.courseId!==courseId));
   if(!ui.side.some(t=>t.id===ui.sideActive))ui.sideActive=ui.side.at(-1)?.id??null;
   if(!sessionId){courses.delete(courseId);courseRoutes.delete(courseId);reports.delete(courseId);if(ui.course===courseId)ui.course=null;}
-  repairTabs();renderAll(true);save();
+  repairTabs();renderAll(false);save();
 }
 async function deleteSide(s){if(!await confirmAction('永久删除侧聊？',`「${courses.get(s.courseId)?.title??'教学'}」中的该侧聊及其历史会被删除。来源会话不受影响。`,'永久删除','danger'))return;await command({type:'side.delete',sessionId:s.id,confirm:true});removeLocal(s.courseId,s.id);notice('侧聊已删除');}
 async function createTeaching(){
@@ -198,20 +198,29 @@ async function createTeaching(){
 }
 function normalizeSideTabs(){
   let active=ui.sideActive;
+  const mainIds=new Set((ui.tabs??[]).map(t=>t.id));
   ui.side=(ui.side??[]).map(item=>{
     if(typeof item==='string'){const id=`side:${item}`;if(active===item)active=id;return {id,type:'session',sessionId:item};}
+    if(item&&typeof item==='object'&&item.id&&mainIds.has(item.id)){const nid=`side-${crypto.randomUUID()}`;if(active===item.id)active=nid;return {...item,id:nid};}
     return item;
   }).filter(t=>t&&typeof t==='object'&&t.id);
   ui.sideActive=ui.side.some(t=>t.id===active)?active:(ui.side.at(-1)?.id??null);
 }
-function repairTabs(){if(!ui.tabs.some(t=>t.type==='session'))ui.tabs.unshift({id:'slot-0',type:'session',sessionId:null});if(!ui.tabs.some(t=>t.id===ui.slot&&t.type==='session'))ui.slot=ui.tabs.find(t=>t.type==='session').id;if(!ui.tabs.some(t=>t.id===ui.active))ui.active=ui.slot;}
-function selectTab(id){const tab=ui.tabs.find(t=>t.id===id);if(!tab)return;ui.active=id;if(tab.type==='session'){ui.slot=id;const s=sessions.get(tab.sessionId);if(s){ui.course=s.courseId;void loadConversation(s.id).catch(e=>notice(e.message,true));}}else if(tab.courseId)ui.course=tab.courseId;renderAll(true);save();}
+function repairTabs(){
+  // Deduplicate any collided tab IDs first (e.g. legacy 'slot-0' moved across queues)
+  const seen=new Set();
+  for(const t of ui.tabs){if(seen.has(t.id))t.id=`slot-${crypto.randomUUID()}`;seen.add(t.id);}
+  if(!ui.tabs.some(t=>t.type==='session'))ui.tabs.unshift({id:`slot-${crypto.randomUUID()}`,type:'session',sessionId:null});
+  if(!ui.tabs.some(t=>t.id===ui.slot&&t.type==='session'))ui.slot=ui.tabs.find(t=>t.type==='session').id;
+  if(!ui.tabs.some(t=>t.id===ui.active))ui.active=ui.slot;
+}
+function selectTab(id){const tab=ui.tabs.find(t=>t.id===id);if(!tab)return;ui.active=id;if(tab.type==='session'){ui.slot=id;const s=sessions.get(tab.sessionId);if(s){ui.course=s.courseId;void loadConversation(s.id).catch(e=>notice(e.message,true));}}else if(tab.courseId)ui.course=tab.courseId;renderAll(false);save();}
 function selectSideTab(id){
   const tab=ui.side.find(t=>t.id===id);if(!tab)return;
   if(!(narrow.matches?ui.narrowSide:ui.sideOpen))ui.sideMode='normal';
   ui.sideActive=id;ui.sideOpen=true;ui.narrowSide=true;if(narrow.matches)ui.narrowLeft=false;
   if(tab.type==='session'){const s=sessions.get(tab.sessionId);if(s){if(s.nodeId)ui.sources[`node:${s.courseId}:${s.nodeId}`]=true;void loadConversation(s.id).catch(e=>notice(e.message,true));}}
-  renderAll(true);save();
+  renderAll(false);save();
 }
 function openSession(s){
   sessions.set(s.id,s);
@@ -236,7 +245,7 @@ function openSide(s){
   if(!tab){tab={id:`side:${s.id}`,type:'session',sessionId:s.id};ui.side.push(tab);}
   selectSideTab(tab.id);
 }
-function closeSide(id){ui.side=ui.side.filter(t=>t.id!==id);if(ui.sideActive===id)ui.sideActive=ui.side.at(-1)?.id??null;renderedIds.side='';renderAll(true);save();}
+function closeSide(id){ui.side=ui.side.filter(t=>t.id!==id);if(ui.sideActive===id)ui.sideActive=ui.side.at(-1)?.id??null;renderedIds.side='';renderAll(false);save();}
 function closeTab(id){ui.tabs=ui.tabs.filter(t=>t.id!==id);repairTabs();selectTab(ui.active);}
 const tabTitle=t=>t.type==='session'?(t.sessionId?name(sessions.get(t.sessionId)):'新会话'):t.type==='knownset'?'概念图谱':t.type==='file'?t.path.split(/[\\/]/).at(-1):t.target==='formal'?'正式路线':t.target==='proposal'?'修订提案':'路线草案';
 const tabGlyph=t=>t.type==='session'?(sessions.get(t.sessionId)?.role==='side'?'branch':'chat'):t.type==='route'?'graph':t.type==='knownset'?'knownset':'file';
@@ -325,7 +334,11 @@ function startTabPointerDrag(e,node,dragSpec){
         const at=Math.max(0,Math.min(dst.length,finalIndex<0?dst.length:finalIndex));
         dst.splice(at,0,item);
         if(origQueue==='main')repairTabs();
-        else if(ui.sideActive===dragSpec.id)ui.sideActive=ui.side.at(-1)?.id??null;
+        else{
+          if(ui.sideActive===dragSpec.id)ui.sideActive=ui.side.at(-1)?.id??null;
+          if(item.type==='session'&&item.sessionId)ui.tabs=ui.tabs.filter(t=>t===item||!(t.type==='session'&&!t.sessionId));
+          repairTabs();
+        }
         renderedIds.main='';renderedIds.side='';
         if(curQueue==='side')selectSideTab(item.id);
         else selectTab(item.id);
@@ -367,7 +380,7 @@ function renderPane(container,tab,slot,force=false){
 function renderMain(force=false){renderPane(body,activeTab(),'main',force);}
 function renderSide(force=false){renderSideTabs();renderPane(right,sideTab(),'side',force);}
 function conversation(s,side=false){
-  const current=panes.get(s.id);if(current?.root.isConnected)return current.root;
+  const current=panes.get(s.id);if(current&&current.side===side)return current.root;
   const c=courses.get(s.courseId),messages=el('div',{class:'messages',role:'log','aria-label':'消息记录'}),transcript=el('div',{class:'transcript'},messages),compose=el('div',{class:'compose'}),queue=el('div',{class:'queue'}),attachmentRow=el('div',{class:'attachments'});
   const info=el('div',{class:'chat-heading'},el('div',{class:'chat-avatar'},icon(side?'branch':s.role==='main'?'chat':'file',20)),el('div',{class:'chat-heading-text'},el('h2',{},side?'侧边聊天':name(s)),el('p',{},side?`${c?.title??'教学'} · 来源：${(s.sourceDeleted?`${s.sourceDisplayName??'来源会话'} · 已删除`:name(sessions.get(s.sourceSessionId)))}`:`${c?.title??'教学'} · ${s.role==='teacher'?`路线 v${s.routeVersion}`:roleText[s.role]}`)));
   const reportAction=s.role==='teacher'?btn('结束并提交报告',act(()=>finish(s))):null;
@@ -391,7 +404,7 @@ function conversation(s,side=false){
   compose.ondragover=e=>e.preventDefault();compose.ondrop=e=>{e.preventDefault();const path=e.dataTransfer.getData('application/x-teacher-file');if(path){try{const item=JSON.parse(path);if(item.courseId!==s.courseId)throw new Error('请使用当前教学的工作区文件。');addPath(item.path);}catch(error){notice(error.message,true);}}else if(e.dataTransfer.files.length){notice('浏览器不会暴露拖入文件的本机路径；请从工作区文件树拖入，或填写路径。',true);}};
   const conceptBar=el('div',{class:'chat-concepts',hidden:true});
   const root=el('section',{class:'conversation','aria-label':side?'侧聊会话':'正式会话'},el('header',{class:'chat-head'},info,tools.childNodes.length?tools:null),conceptBar,transcript,el('div',{class:'compose-area'},queue,compose));
-  panes.set(s.id,{root,conceptBar,messages,transcript,queue,input,submit,stop,compose,reportAction});attachments();updateConversation(s.id,true);return root;
+  panes.set(s.id,{root,side,conceptBar,messages,transcript,queue,input,submit,stop,compose,reportAction});attachments();updateConversation(s.id,true);return root;
 }
 function rememberTask(task){if(!task?.id)return;const previous=tasks.get(task.id);if(!previous||task.revision>=previous.revision)tasks.set(task.id,task);}
 function updateConversation(id,scrollToEnd=false){
