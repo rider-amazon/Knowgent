@@ -1,11 +1,37 @@
 {
   "name": "knowgent",
   "version": "0.1.0",
+  "description": "Local multi-agent teaching workbench for long-term learning with interactive Known Set concept graphs.",
   "license": "MIT",
   "type": "module",
+  "bin": {
+    "knowgent": "bin/knowgent.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "web",
+    "LICENSE",
+    "README.md",
+    "README_CN.md"
+  ],
+  "keywords": [
+    "ai",
+    "agent",
+    "education",
+    "learning",
+    "teaching",
+    "knowledge-graph",
+    "local-first"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/rider-amazon/Knowgent.git"
+  },
   "scripts": {
+    "start": "node bin/knowgent.js",
     "start:backend": "node src/web/main.ts",
-    "start": "node src/main.ts",
+    "start:cli": "node src/main.ts",
     "check": "tsc --noEmit",
     "test": "vitest run"
   },
