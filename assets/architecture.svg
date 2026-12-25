@@ -1,0 +1,170 @@
+<svg id="archSvg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 680" width="1280" height="680">
+    <defs>
+      
+      
+      <marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#64748b"></path>
+      </marker>
+      <marker id="arrowPurple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#7c3aed"></path>
+      </marker>
+    </defs>
+
+    
+    <rect width="1280" height="680" fill="#ffffff"></rect>
+
+    
+    <text x="50" y="42" font-size="20" font-weight="700" fill="#18181b" font-family="PingFang SC, Source Han Sans CN, Microsoft YaHei UI, sans-serif">Knowgent 系统总体架构</text>
+    <text x="275" y="42" font-size="13" fill="#71717a" font-family="PingFang SC, Source Han Sans CN, Microsoft YaHei UI, sans-serif">基于 Pi SDK 底座构建的长期多 Agent 教学工作台</text>
+
+    
+    <g fill="none" stroke="#64748b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      
+      <path d="M 470 140 L 386 140" marker-start="url(#arrow)" marker-end="url(#arrow)"></path>
+
+      
+      <path d="M 520 202 L 520 245 L 220 245 L 220 289" stroke="#7c3aed" marker-start="url(#arrowPurple)" marker-end="url(#arrowPurple)"></path>
+
+      
+      <path d="M 220 416 L 220 504" marker-start="url(#arrow)" marker-end="url(#arrow)"></path>
+
+      
+      <path d="M 380 385 L 425 385 L 425 572 L 464 572" stroke="#7c3aed" marker-end="url(#arrowPurple)"></path>
+
+      
+      <path d="M 640 510 L 640 422" stroke="#7c3aed" marker-end="url(#arrowPurple)"></path>
+
+      
+      <path d="M 640 295 L 640 208" stroke="#7c3aed" marker-end="url(#arrowPurple)"></path>
+
+      
+      <path d="M 1060 206 L 1060 289" stroke="#7c3aed" marker-start="url(#arrowPurple)" marker-end="url(#arrowPurple)"></path>
+
+      
+      <path d="M 890 355 L 816 355" marker-end="url(#arrow)"></path>
+
+      
+      <path d="M 1060 416 L 1060 462 L 760 462 L 760 504" marker-start="url(#arrow)" marker-end="url(#arrow)"></path>
+    </g>
+
+    
+    <g font-family="PingFang SC, Source Han Sans CN, Microsoft YaHei UI, sans-serif" font-size="11.5" font-weight="500" text-anchor="middle">
+      
+      <rect x="383" y="108" width="84" height="22" rx="11" fill="#f8fafc" stroke="#e2e8f0"></rect>
+      <text x="425" y="123" fill="#475569">请求与流式响应</text>
+
+      
+      <rect x="294" y="233" width="136" height="24" rx="12" fill="#f5f3ff" stroke="#ddd6fe"></rect>
+      <text x="362" y="249" fill="#5b21b6">工具调用 / 校验拦截</text>
+
+      
+      <rect x="171" y="448" width="98" height="24" rx="12" fill="#f8fafc" stroke="#e2e8f0"></rect>
+      <text x="220" y="464" fill="#475569">受限资料访问</text>
+
+      
+      <rect x="355" y="472" width="140" height="24" rx="12" fill="#f5f3ff" stroke="#ddd6fe"></rect>
+      <text x="425" y="488" fill="#5b21b6">路线提案 / 证据报告</text>
+
+      
+      <rect x="572" y="451" width="136" height="24" rx="12" fill="#f5f3ff" stroke="#ddd6fe"></rect>
+      <text x="640" y="467" fill="#5b21b6">局部概念投影与证据</text>
+
+      
+      <rect x="585" y="236" width="110" height="24" rx="12" fill="#f5f3ff" stroke="#ddd6fe"></rect>
+      <text x="640" y="252" fill="#5b21b6">受控上下文切片</text>
+
+      
+      <rect x="994" y="235" width="132" height="24" rx="12" fill="#f5f3ff" stroke="#ddd6fe"></rect>
+      <text x="1060" y="251" fill="#5b21b6">命令 / 查询 / SSE</text>
+
+      
+      <rect x="815" y="324" width="70" height="22" rx="11" fill="#f8fafc" stroke="#e2e8f0"></rect>
+      <text x="850" y="339" fill="#475569">装配上下文</text>
+
+      
+      <rect x="860" y="450" width="112" height="24" rx="12" fill="#f8fafc" stroke="#e2e8f0"></rect>
+      <text x="916" y="466" fill="#475569">保存与恢复会话</text>
+    </g>
+
+    
+    <g font-family="PingFang SC, Source Han Sans CN, Microsoft YaHei UI, sans-serif">
+
+      
+      <g>
+        <rect x="50" y="80" width="330" height="120" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.6"></rect>
+        <text x="215" y="114" text-anchor="middle" font-size="15.5" font-weight="700" fill="#1e293b">⑤ 多模型适配层</text>
+        <text x="215" y="142" text-anchor="middle" font-size="13" fill="#475569">复用 Pi SDK 模型接口</text>
+        <text x="215" y="166" text-anchor="middle" font-size="13" fill="#64748b">DeepSeek / GLM / Groq</text>
+      </g>
+
+      
+      <g>
+        <rect x="470" y="80" width="340" height="120" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.6"></rect>
+        <text x="640" y="114" text-anchor="middle" font-size="15.5" font-weight="700" fill="#1e293b">④ Agent 执行循环</text>
+        <text x="640" y="142" text-anchor="middle" font-size="13" fill="#475569">复用 Pi 核心循环</text>
+        <text x="640" y="166" text-anchor="middle" font-size="13" fill="#64748b">模型响应 → 工具调用 → 继续判断</text>
+      </g>
+
+      
+      <g>
+        <rect x="890" y="80" width="340" height="120" rx="14" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.8"></rect>
+        <text x="1060" y="114" text-anchor="middle" font-size="15.5" font-weight="700" fill="#4c1d95">① Web 教学工作台 ★</text>
+        <text x="1060" y="142" text-anchor="middle" font-size="13" fill="#5b21b6">路线节点画布 · Known Set 星图</text>
+        <text x="1060" y="166" text-anchor="middle" font-size="13" fill="#6d28d9">双栏拖拽分屏 · 低噪阅读排版</text>
+      </g>
+
+      
+      <g>
+        <rect x="50" y="295" width="330" height="120" rx="14" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.8"></rect>
+        <text x="215" y="328" text-anchor="middle" font-size="15.5" font-weight="700" fill="#4c1d95">⑥ 受限工具与硬校验 ★</text>
+        <text x="215" y="355" text-anchor="middle" font-size="13" fill="#5b21b6">按角色隔离工具权限</text>
+        <text x="215" y="379" text-anchor="middle" font-size="12.5" fill="#6d28d9">单主关系 / 防先修倒挂 / 十字路口诊断</text>
+      </g>
+
+      
+      <g>
+        <rect x="470" y="295" width="340" height="120" rx="14" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.8"></rect>
+        <text x="640" y="327" text-anchor="middle" font-size="15.5" font-weight="700" fill="#4c1d95">③ 局部上下文组织器 ★</text>
+        <text x="640" y="353" text-anchor="middle" font-size="12.5" fill="#5b21b6">Main：总目标、路线与待审证据</text>
+        <text x="640" y="374" text-anchor="middle" font-size="12.5" fill="#5b21b6">Teacher：当前概念 + 已知锚点 + 未学边界</text>
+        <text x="640" y="395" text-anchor="middle" font-size="12.5" fill="#6d28d9">Side：派生分支，零写入权限</text>
+      </g>
+
+      
+      <g>
+        <rect x="890" y="295" width="340" height="120" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.6"></rect>
+        <text x="1060" y="328" text-anchor="middle" font-size="15.5" font-weight="700" fill="#1e293b">② 运行与会话管理</text>
+        <text x="1060" y="356" text-anchor="middle" font-size="13" fill="#475569">复用 Pi Session 生命周期</text>
+        <text x="1060" y="380" text-anchor="middle" font-size="13" fill="#64748b">调度 Main / Teacher / Side 会话队列</text>
+      </g>
+
+      
+      <g>
+        <rect x="50" y="510" width="330" height="125" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.6"></rect>
+        <text x="215" y="545" text-anchor="middle" font-size="15.5" font-weight="700" fill="#1e293b">⑧ 本地工作区环境</text>
+        <text x="215" y="573" text-anchor="middle" font-size="13" fill="#475569">本地课程资料、代码与参考文档</text>
+        <text x="215" y="597" text-anchor="middle" font-size="13" fill="#64748b">仅通过受限工具按需读取</text>
+      </g>
+
+      
+      <g>
+        <rect x="470" y="510" width="340" height="125" rx="14" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.8"></rect>
+        <text x="640" y="542" text-anchor="middle" font-size="15.5" font-weight="700" fill="#4c1d95">⑦ 状态管理与 Known Set 投影 ★</text>
+        <text x="640" y="569" text-anchor="middle" font-size="12.5" fill="#5b21b6">SQLite：冻结路线 / 节点状态 / 原话证据报告</text>
+        <text x="640" y="591" text-anchor="middle" font-size="12.5" fill="#5b21b6">确定性投影 5 态概念掌握度（个人画像）</text>
+        <text x="640" y="613" text-anchor="middle" font-size="12" fill="#6d28d9">报告须经审查合并，侧聊只读不污染</text>
+      </g>
+
+      
+      <g>
+        <rect x="890" y="510" width="340" height="125" rx="14" fill="#fafafa" stroke="#e4e4e7" stroke-width="1.3" stroke-dasharray="5 4"></rect>
+        <text x="916" y="542" font-size="13.5" font-weight="700" fill="#27272a">图例说明</text>
+
+        <rect x="916" y="558" width="24" height="16" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.6"></rect>
+        <text x="952" y="571" font-size="13" fill="#3f3f46">白色模块：复用 Pi SDK 原有底座</text>
+
+        <rect x="916" y="588" width="24" height="16" rx="4" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.8"></rect>
+        <text x="952" y="601" font-size="13" fill="#4c1d95" font-weight="600">紫色模块 ★：Knowgent 新增核心</text>
+      </g>
+    </g>
+  </svg>
