@@ -241,7 +241,7 @@ function webSourcePill(item){
 function traceDetails(key,defaultOpen,className,summaryContent,bodyContent){
   const open=traceDisclosure.has(key)?traceDisclosure.get(key):defaultOpen;
   const details=el('details',{class:className,open});
-  details.addEventListener('toggle',()=>traceDisclosure.set(key,details.open));
+  details.addEventListener('toggle',()=>{if(details.open!==open||traceDisclosure.has(key))traceDisclosure.set(key,details.open);});
   details.append(el('summary',{class:'trace-summary'},summaryContent,icon('down',14)),bodyContent);
   return details;
 }
@@ -264,7 +264,7 @@ export function messageTrace(trace,live=null){
     const label=el('span',{'data-live-since':String(live.startedAt||Date.now())},`思考中… ${sec}s`);
     const head=el('span',{class:'trace-think-label live'},el('i',{class:'breathe-dot','aria-hidden':'true'}),label);
     if(hasThinking){
-      root.append(traceDetails(`${runId}:think`,true,'trace-block trace-think',head,el('div',{class:'trace-think-body'},thinking)));
+      root.append(traceDetails(`${runId}:think`,false,'trace-block trace-think',head,el('div',{class:'trace-think-body'},thinking)));
     }else{
       root.append(el('div',{class:'trace-block trace-think-static'},head));
     }
