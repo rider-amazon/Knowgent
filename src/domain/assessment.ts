@@ -1,5 +1,5 @@
 import { Type, type Static } from 'typebox';
-import { ConceptAssessmentSchema } from './concepts.ts';
+import { ConceptSubmissionSchema, deriveConceptOutcome } from './concepts.ts';
 import { Check } from 'typebox/value';
 import { LearningProcessSchema, type ReportPayload } from './reports.ts';
 
@@ -17,7 +17,7 @@ export const SubmissionSchema = Type.Object({
   activityCompleted: Type.Boolean(),
   completionSummary: Type.Optional(Type.String({minLength:1,maxLength:4000,description:"节点完成情况，只总结教了什么及各标准完成结果；错误、提示、纠正细节写入 learningProcess。"})),
   learningProcess: Type.Optional(LearningProcessSchema),
-  conceptAssessments: Type.Optional(Type.Array(ConceptAssessmentSchema)),
+  conceptAssessments: Type.Optional(Type.Array(ConceptSubmissionSchema)),
   criteria: Type.Array(Type.Object({ index, assessment, reason, evidence }, { additionalProperties: false }), { minItems: 1, maxItems: 30 }),
 }, { additionalProperties: false });
 export type Submission = Static<typeof SubmissionSchema>;
@@ -41,9 +41,18 @@ export function assessmentOf(value: ReportPayload['criteria'][number]['outcome']
   return value === 'met' ? 'student_answer_meets_standard' : value === 'not_met' ? 'student_answer_below_standard' : 'no_student_answer';
 }
 export function submittedReport(input: unknown): ReportPayload {
-  if (!Check(SubmissionSchema, input)) throw new Error('Invalid submission assessment');
+  if (!Check(SubmissionSchema, input)) throw new Error('提交报告格式无效。概念评估仅接受 facts，由系统计算 outcome。');
+  const conceptAssessments = input.conceptAssessments?.map(({ conceptId, facts, note, evidence }) => {
+    if (!facts.tested && (facts.answeredCorrectly || facts.independentTransferPassed)) {
+      throw new Error('未检验概念（tested=false）不能标为已答对或独立迁移通过');
+    }
+    if (facts.tested && evidence.length === 0) {
+      throw new Error('已检验概念（tested=true）必须提供至少 1 条原始学生作答引文');
+    }
+    return { conceptId, outcome: deriveConceptOutcome(facts), note, evidence: structuredClone(evidence), facts: { ...facts } };
+  });
   return { activityCompleted: input.activityCompleted,
-    ...(input.conceptAssessments !== undefined ? { conceptAssessments: structuredClone(input.conceptAssessments) } : {}),
+    ...(conceptAssessments !== undefined ? { conceptAssessments } : {}),
     ...(input.completionSummary?{completionSummary:input.completionSummary}:{}), ...(input.learningProcess?{learningProcess:input.learningProcess}:{}), criteria: input.criteria.map(({ assessment: value, ...item }) => ({ ...item, outcome: outcomeOf(value) })) };
 }
 export function auditDecision(report: ReportPayload, count: number, input: unknown): 'approve' | 'reject' {
@@ -59,7 +68,10 @@ export const ASSESSMENT_RULES = `逐项判定顺序：
 2. 只有存在针对该标准的真实作答，才比较是否满足标准；答对并充分展示要求选 student_answer_meets_standard（met），答错或作答未满足标准选 student_answer_below_standard（not_met）。
 3. 多项标准逐项检查，不能从其他项目、教师答案或学生自信推定掌握。引文必须来自本会话原始学生消息，不能伪造。
 4. 新报告必须提供 completionSummary 与 learningProcess 两部分：前者仅节点完成情况，后者按发生顺序记录学生理解、错误、教师提示和纠正／复测，区分独立答对与提示后答对。过程观察引用本会话原始学生消息，不编造；没有观察则写空数组。历史学习错误不能直接判本次失败，只依据本次作答。
+5. 若课程有概念图（上下文包含 conceptProjection），必须在 conceptAssessments 中逐个记录本节核心概念和本节实际检验过的前置概念。核心概念未检验时填 tested: false，允许空引文；已检验时至少提供一条真实学生作答引文。
+6. 如实填写 facts 的六个布尔值：tested、answeredCorrectly、neededScaffolding、independentTransferPassed、hasResidualConfusion、priorConceptRegressed。靠提示或对照刚给的表格才答对，填 neededScaffolding: true。没独立答对脱离提示和对照表的新变体或迁移题，或没给出正确机制依据，填 independentTransferPassed: false。收尾仍对基础机制或写法发问，填 hasResidualConfusion: true。前置概念出现明显遗忘或根本性误用，填 priorConceptRegressed: true；本节新学概念填 false。
+7. 概念掌握度（solid / fragile / regressed）由系统根据 facts 计算。fragile 不阻止节点按完成标准过关并解锁下一节，如实记录可供下一节精准复盘。
 例：独立解释并算出正确值→meets；给出错误值或错误解释→below；拒绝做题、只说已懂→no_student_answer。`;
 
-export const REVIEW_RULES = `逐项审查 conceptAssessments 是否忠实于原始学生引文；概念结论失真时 processFaithful=false，真实时为true。你检查报告是否忠实于证据，不决定是否让学生通过。存在 learningProcess 时还必须检查顺序、误解、提示和纠正是否有原始依据，不能把提示后答对写成独立掌握；填写 processFaithful，无法证实或失真填 false。completionSummary 仅反映节点完成情况，不夸大结论。请独立按每项标准和原始学生证据给出 assessment；程序会与 teacher 报告逐项比较，一致才接受报告。
+export const REVIEW_RULES = `对照原始学生引文与 learningProcess，逐项核查 conceptAssessments 中 facts 的六个布尔字段是否如实反映教学过程。若引文或过程显示靠提示或查刚给的表才答对却填 neededScaffolding: false，把提示后答对写成 independentTransferPassed: true，或收尾仍有核心混淆却填 hasResidualConfusion: false，必须填 processFaithful: false，驳回报告。仅有提示后作答时，不得认作独立迁移；独立通过须有无提示的新变体作答和正确机制依据。旧报告没有 facts 时，依据原始引文核查概念结论。你检查报告是否忠实于证据，不决定是否让学生通过。存在 learningProcess 时还必须检查顺序、误解、提示和纠正是否有原始依据，不能把提示后答对写成独立掌握；填写 processFaithful，无法证实或失真填 false。completionSummary 仅反映节点完成情况，不夸大结论。请独立按每项标准和原始学生证据给出 assessment；程序会与 teacher 报告逐项比较，一致才接受报告。
 真实的答错报告与真实的未检验报告都应接受，不因为学生未掌握而拒绝。接受 not_met 会记录验证失败，不授予掌握；接受 not_tested 不提升掌握。伪造通过或与原始证据不一致应被拒绝。不要输出 approve/reject 代替逐项复核。`;

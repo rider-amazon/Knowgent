@@ -18,7 +18,7 @@ describe('轻量 Known Set 视图', () => {
       backend.store.saveCourse({ id: 'concept-course', title: '概念课', goal: '目标', depth: '基础', fixture: true });
       backend.store.saveRoute({ courseId: 'concept-course', version: 1, status: 'frozen', concepts: [{ id: 'alias', name: '别名', scopeNote: '对象引用' }],
         nodes: [{ id: 'node', title: '节点', goal: '目标', criteria: ['正确计算 1 + 2 的结果'], conceptIds: ['alias'] }] });
-      backend.store.setState('concept-course', { nodeId: 'node', progress: '用户跳过', mastery: '未知', revision: 0 });
+      backend.store.setState('concept-course', { nodeId: 'node', status: '已跳过', revision: 0 });
       const query = async (body: object) => {
         const response = await fetch(`${service.url}/api/query`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer known-set-ui-test', Origin: service.url.replace(/\/$/, '') }, body: JSON.stringify(body) });
         expect(response.status).toBe(200); return response.json();

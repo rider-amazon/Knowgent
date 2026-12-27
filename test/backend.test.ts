@@ -20,7 +20,7 @@ async function query(app:TeachingBackend,input:unknown):Promise<any>{const r:any
 async function teaching(app:TeachingBackend,workspace:string){return (await command(app,{type:'teaching.create',title:'中文教学名称',workspace})).session;}
 function canvas(ids=['A','B','C','D']):Canvas{return {title:'路线',goal:'课程目标',depth:'掌握',nodes:ids.map(id=>({id,title:id,goal:`${id}目标`,criteria:['正确计算 sum(range(4)) 的结果']})),edges:ids.slice(1).map((id,i)=>({from:ids[i],to:id}))};}
 async function formal(app:TeachingBackend,courseId:string,value=canvas()){return command(app,{type:'route.save-formal',courseId,expectedVersion:0,canvas:value,choices:{}});}
-function learned(app:TeachingBackend,courseId:string){for(const id of ['A','B'])app.store.setState(courseId,{nodeId:id,progress:'已完成',mastery:'已验证',revision:1,advanced:true});}
+function learned(app:TeachingBackend,courseId:string){for(const id of ['A','B'])app.store.setState(courseId,{nodeId:id,status:'已完成',revision:1});}
 async function send(app:TeachingBackend,sessionId:string,text:string){const task=await command(app,{type:'message.send',sessionId,text});await app.scheduler.idle();return app.scheduler.list().find(t=>t.id===task.id)!;}
 
 describe('7A route and progression',()=>{
@@ -93,7 +93,7 @@ describe('7A route and progression',()=>{
     const v=canvas();v.nodes[0].goal='新目标';app.revisions.save(m.courseId,'proposal',0,v);
     expect(await app.execute({type:'route.save-formal',courseId:m.courseId,expectedVersion:1,canvas:v,choices:{}})).toMatchObject({ok:false});expect(app.store.route(m.courseId)?.version).toBe(1);
     await command(app,{type:'route.save-formal',courseId:m.courseId,expectedVersion:1,canvas:v,choices:{A:'revalidate'}});
-    expect(app.store.states(m.courseId).find(s=>s.nodeId==='A')).toMatchObject({advanced:true,needsRevalidation:true,progress:'已完成',mastery:'验证中'});
+    expect(app.store.states(m.courseId).find(s=>s.nodeId==='A')).toMatchObject({status:'已完成',needsRevalidation:true});
     expect((await query(app,{type:'progress.get',courseId:m.courseId})).progress.currentNodeId).toBe('C');
     expect(await app.execute({type:'proposal.confirm',courseId:m.courseId,expectedVersion:2,expectedRevision:1,choices:{},confirm:true})).toMatchObject({ok:false});
     expect(await app.execute({type:'session.open-teacher',courseId:m.courseId,nodeId:'A'})).toMatchObject({ok:true});
@@ -105,7 +105,7 @@ describe('7A route and progression',()=>{
     const ids=kind==='delete-current'?['A','B','D']:kind==='insert-before'?['A','X','B','C','D']:['A','B','D','C'];
     await command(app,{type:'route.save-formal',courseId:m.courseId,expectedVersion:1,canvas:canvas(ids),choices:{}});
     expect((await query(app,{type:'progress.get',courseId:m.courseId})).progress.currentNodeId).toBe(kind==='delete-current'?'D':'C');
-    if(kind!=='delete-current')expect(app.store.states(m.courseId).find(s=>s.nodeId===(kind==='insert-before'?'X':'D'))).toMatchObject({progress:'用户跳过',advanced:true,mastery:'未知'});
+    if(kind!=='delete-current')expect(app.store.states(m.courseId).find(s=>s.nodeId===(kind==='insert-before'?'X':'D'))).toMatchObject({status:'已跳过'});
     if(kind==='delete-current')expect(app.store.routeHistory(m.courseId)[0].nodes.some(n=>n.id==='C')).toBe(true);
   });
   it('RT-15 transaction fault rolls back route, states and notifications',async()=>{
@@ -115,10 +115,10 @@ describe('7A route and progression',()=>{
 });
 
 describe('7B scheduler and teaching',()=>{
-  it('ST-07: first failure stays; explicit skip advances the independent progression flag',async()=>{
+  it('ST-07: first failure stays; explicit skip advances the current node',async()=>{
     const {app,workspace}=await setup(),m=await teaching(app,workspace);await formal(app,m.courseId);const before=app.store.states(m.courseId).find(s=>s.nodeId==='A')!;
     expect(await app.execute({type:'node.skip',courseId:m.courseId,nodeId:'A',expectedRevision:before.revision})).toMatchObject({ok:false});
-    await command(app,{type:'node.skip',courseId:m.courseId,nodeId:'A',expectedRevision:before.revision,confirm:true});expect((await query(app,{type:'progress.get',courseId:m.courseId})).progress.currentNodeId).toBe('B');expect(app.store.states(m.courseId)[0]).toMatchObject({advanced:true,mastery:'未知'});
+    await command(app,{type:'node.skip',courseId:m.courseId,nodeId:'A',expectedRevision:before.revision,confirm:true});expect((await query(app,{type:'progress.get',courseId:m.courseId})).progress.currentNodeId).toBe('B');expect(app.store.states(m.courseId)[0]).toMatchObject({status:'已跳过'});
   });
   it('RT-17 FLOW-06: saving during old generation neither waits nor aborts; old report conflicts',async()=>{
     const {app,workspace}=await setup(),m=await teaching(app,workspace);await formal(app,m.courseId);const t=(await command(app,{type:'session.open-teacher',courseId:m.courseId,nodeId:'A'})).session;
@@ -135,7 +135,7 @@ describe('7B scheduler and teaching',()=>{
     const {app,workspace}=await setup(),m=await teaching(app,workspace);await formal(app,m.courseId);learned(app,m.courseId);
     const t=(await command(app,{type:'session.open-teacher',courseId:m.courseId,nodeId:'A'})).session;await send(app,t.id,'开始');await send(app,t.id,'999');
     await command(app,{type:'session.finish',sessionId:t.id});await app.scheduler.idle();
-    expect(app.store.reports(m.courseId)[0].status).toBe('merged');expect(app.store.states(m.courseId).find(s=>s.nodeId==='A')).toMatchObject({mastery:'验证未通过',advanced:true});expect((await query(app,{type:'progress.get',courseId:m.courseId})).progress.currentNodeId).toBe('C');
+    expect(app.store.reports(m.courseId)[0].status).toBe('merged');expect(app.store.states(m.courseId).find(s=>s.nodeId==='A')).toMatchObject({status:'已完成'});expect((await query(app,{type:'progress.get',courseId:m.courseId})).progress.currentNodeId).toBe('C');
   });
   it('RUN-01/02/03/04/05/09/10: bounded concurrency, FIFO edits, stop pauses, explicit resume',async()=>{
     const {app}=await setup();let count=0,max=0;const releases=new Map<string,()=>void>();const calls:string[]=[];
@@ -273,7 +273,7 @@ describe('会话右键操作后端',()=>{
     expect(await app.core.execute({type:'session.open-side',sourceSessionId:teacher.id})).toMatchObject({ok:false});
     expect((await query(app,{type:'conversation.get',sessionId:side.id})).session.sourceDeleted).toBe(true);expect((await send(app,side.id,'继续讨论')).status).toBe('succeeded');
     const route=app.store.route('demo')!;app.store.saveRoute({...route,nodes:[...route.nodes,{id:'next',title:'下一个节点',goal:'继续练习',criteria:['正确计算 sum(range(4)) 的结果']}]});
-    app.store.setState('demo',{nodeId:'next',progress:'未开始',mastery:'未知',revision:0});
+    app.store.setState('demo',{nodeId:'next',status:'未开始',revision:0});
     const preparation=await query(app,{type:'teacher.prepare',courseId:'demo',nodeId:'next'});
     const next=(await command(app,{type:'session.open-teacher',courseId:'demo',nodeId:'next',selection:{fingerprint:preparation.fingerprint,reports:{loop:report.id}}})).session;
     expect(app.store.sessions().find(s=>s.view.id===next.id)!.learningHistory![0].report).toEqual(report);

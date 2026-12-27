@@ -1,5 +1,5 @@
 import { Type, type Static } from 'typebox';
-import type { CourseView, NodeDefinition, NodeStateView, RouteView } from '../domain/types.ts';
+import type { CourseView, NodeDefinition, NodeStateView, NodeStatusView, RouteView } from '../domain/types.ts';
 import type { EvidenceRecord, StateChange, TeachingReport } from '../domain/reports.ts';
 import type { OriginalMessage, RuntimeOpenOptions, RuntimeReference, RuntimeSendOptions } from './learning-ports.ts';
 import { DraftSchema, LearningRequestSchema } from '../domain/planning.ts';
@@ -165,11 +165,11 @@ export interface RuntimeSessionSpec {
   course: Pick<CourseView, 'goal' | 'depth'> & {basis?:string};
   previousLearning?:ReturnType<typeof import('./teacher-context.ts').selectTeacherContext>['previousLearning'];
   node?: Omit<NodeDefinition, 'id'>;
-  learningState?: Pick<NodeStateView, 'progress' | 'mastery'>;
+  learningState?: NodeStatusView;
   relatedEvidence?: Array<{ criterion: number; quote: string }>;
   fixture?: boolean;
-  prerequisites?: Array<{ title: string; mastery: NodeStateView['mastery']; progress: NodeStateView['progress'] }>;
-  routeOutline?: Array<{ title: string; progress: NodeStateView['progress']; mastery: NodeStateView['mastery'] }>;
+  prerequisites?: Array<{ title: string } & NodeStatusView>;
+  routeOutline?: Array<{ title: string } & NodeStatusView>;
 }
 export type RuntimeEvent =
   | { type: 'text'; delta: string }

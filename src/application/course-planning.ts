@@ -104,7 +104,7 @@ export class CoursePlanning implements PlanningCoordinator {
       this.store.saveRoute(frozen);
       const course = this.store.course(id)!;
       this.store.saveCourse({ ...course, goal: route.goal!, depth: route.depth!, title: course.workspace ? course.title : route.title! });
-      for (const node of route.nodes) this.store.setState(id, { nodeId: node.id, progress: '未开始', mastery: '未知', revision: 0 });
+      for (const node of route.nodes) this.store.setState(id, { nodeId: node.id, status: '未开始', revision: 0 });
       this.store.savePlanning({ ...plan, status: 'frozen', revision: plan.revision + 1 });
       return frozen;
     });
@@ -118,7 +118,7 @@ export class CoursePlanning implements PlanningCoordinator {
       if (progress.status !== 'learning' || progress.currentNodeId !== nodeId) throw new ApplicationError('CONFLICT', '只能明确跳过当前待完成节点。');
       const before = states.find((state) => state.nodeId === nodeId)!;
       this.checkRevision(before.revision, revision);
-      const after = { ...before, progress: '用户跳过' as const, revision: before.revision + 1, ...(before.advanced!==undefined?{advanced:true}:{}) };
+      const after = { ...before, status: '已跳过' as const, revision: before.revision + 1 };
       this.store.setState(id, after);
       this.store.addChange({ id: randomUUID(), courseId: id, nodeId, actorId: 'user', before, after, reason: '用户明确确认跳过当前节点并继续', timestamp: new Date().toISOString() });
     });

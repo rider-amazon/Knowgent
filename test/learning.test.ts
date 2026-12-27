@@ -69,10 +69,10 @@ describe('单节点持久化闭环', () => {
       await send(app, teacher, '开始'); await send(app, teacher, '6');
       const report = await finish(app, teacher);
       expect(report.status).toBe('pending');
-      expect(query(app, 'state.list')).toMatchObject({ states: [{ progress: '学习中', mastery: '未知' }] });
+      expect(query(app, 'state.list')).toMatchObject({ states: [{ status: '学习中' }] });
       expect(query(app, 'evidence.list')).toMatchObject({ evidence: [] });
       expect(await app.execute({ type: 'report.review', sessionId: main, reportId: report.id })).toMatchObject({ ok: true });
-      expect(query(app, 'state.list')).toMatchObject({ states: [{ progress: '已完成', mastery: '已验证', revision: 2 }] });
+      expect(query(app, 'state.list')).toMatchObject({ states: [{ status: '已完成', revision: 2 }] });
       expect(query(app, 'report.list')).toMatchObject({ reports: [{ status: 'merged', reviewerId: main }] });
       expect(query(app, 'evidence.list')).toMatchObject({ evidence: [{ sessionId: teacher, quote: '6', reportId: report.id }] });
       expect(events.some((event) => event.type === 'report.updated' && event.report.status === 'pending')).toBe(true);
@@ -80,20 +80,20 @@ describe('单节点持久化闭环', () => {
       expect(await app.execute({ type: 'message.send', sessionId: teacher, text: '继续' })).toMatchObject({ ok: false, error: { code: 'REPORT_FINALIZED' } });
     } finally { await app.dispose(); }
   });
-  it('错误作答可以已完成但验证未通过；未作答不会变成已验证', async () => {
+  it('错误作答与未作答的节点都保持学习中', async () => {
     const app = createLearningApplication(await temp());
     try {
       const main = await open(app, 'main'); const teacher = await open(app, 'teacher');
       await send(app, teacher, '开始'); await send(app, teacher, '7');
       const report = await finish(app, teacher);
       await app.execute({ type: 'report.review', sessionId: main, reportId: report.id });
-      expect(query(app, 'state.list')).toMatchObject({ states: [{ progress: '已完成', mastery: '验证未通过' }] });
+      expect(query(app, 'state.list')).toMatchObject({ states: [{ status: '学习中' }] });
       const next = await open(app, 'teacher');
       const noAnswer = await finish(app, next);
       expect(noAnswer.payload.activityCompleted).toBe(false);
       expect(noAnswer.payload.criteria[0].outcome).toBe('not_tested');
       await app.execute({ type: 'report.review', sessionId: main, reportId: noAnswer.id });
-      expect(query(app, 'state.list')).toMatchObject({ states: [{ mastery: '验证未通过' }] });
+      expect(query(app, 'state.list')).toMatchObject({ states: [{ status: '学习中' }] });
     } finally { await app.dispose(); }
   });
   it('重复 finish 和审查不会重复增加报告、证据或状态修订', async () => {
@@ -125,7 +125,7 @@ describe('单节点持久化闭环', () => {
     const report = await finish(app, teacher);
     await app.dispose();
     const output = await subprocess(root, 'recover-and-review');
-    expect(output).toMatchObject({ beforeStatus: 'pending', afterStatus: 'merged', mainId: main, teacherId: teacher, reportId: report.id, state: { mastery: '已验证' }, historyPreserved: true });
+    expect(output).toMatchObject({ beforeStatus: 'pending', afterStatus: 'merged', mainId: main, teacherId: teacher, reportId: report.id, state: { status: '已完成' }, historyPreserved: true });
   });
   it('报告落盘后通知前强制退出，重启仍能发现和处理，不重复合并', async () => {
     const root = await temp();
@@ -157,7 +157,7 @@ describe('单节点持久化闭环', () => {
     const root = await temp();
     expect(await subprocess(root, 'crash-after-merge')).toMatchObject({ checkpoint: 'state-committed' });
     const recovered = await subprocess(root, 'recover-and-review');
-    expect(recovered).toMatchObject({ beforeStatus: 'merged', afterStatus: 'merged', evidenceCount: 1, state: { revision: 2, mastery: '已验证' } });
+    expect(recovered).toMatchObject({ beforeStatus: 'merged', afterStatus: 'merged', evidenceCount: 1, state: { revision: 2, status: '已完成' } });
   });
   it('main 独立检查原始作答，拒绝与证据不一致的 teacher 结论', async () => {
     const root = await temp(); const app = createLearningApplication(root);
@@ -172,7 +172,7 @@ describe('单节点持久化闭环', () => {
       finally { injection.close(); }
       expect(await app.execute({ type: 'report.review', sessionId: main, reportId: report.id })).toMatchObject({ ok: true });
       expect(query(app, 'report.list')).toMatchObject({ reports: [{ status: 'rejected' }] });
-      expect(query(app, 'state.list')).toMatchObject({ states: [{ mastery: '未知' }] });
+      expect(query(app, 'state.list')).toMatchObject({ states: [{ status: '学习中' }] });
       expect(query(app, 'evidence.list')).toMatchObject({ evidence: [] });
     } finally { await app.dispose(); }
   });
@@ -181,7 +181,7 @@ describe('单节点持久化闭环', () => {
 const seed = {
   course: { id: 'demo', title: '单元测试', goal: '目标', depth: '基础', fixture: true },
   route: { courseId: 'demo', version: 1, status: 'frozen' as const, nodes: [{ id: 'loop', title: '循环', goal: '目标', criteria: ['标准'] }] },
-  states: [{ nodeId: 'loop', progress: '未开始' as const, mastery: '未知' as const, revision: 0 }],
+  states: [{ nodeId: 'loop', status: '未开始' as const, revision: 0 }],
 };
 const payload: ReportPayload = { activityCompleted: true, criteria: [{ index: 0, outcome: 'met', reason: '作答依据', evidence: [{ entryId: 'answer', quote: '6' }] }] };
 async function coreFixture(Store = SqliteLearningStore) {
@@ -192,6 +192,53 @@ async function coreFixture(Store = SqliteLearningStore) {
   core.register(main); core.register(teacher);
   return { store, core };
 }
+describe('SQLite 历史节点状态', () => {
+  it('读取旧状态与变更记录时转换为四态，保留节点、修订号和复验标记', async () => {
+    const file = join(await temp(), 'db.sqlite');
+    const store = new SqliteLearningStore(file, { ...seed, states: [] });
+    const db = new Database(file);
+    try {
+      const before = { nodeId: 'loop', progress: '已完成', mastery: '验证未通过', revision: 3 };
+      const after = { nodeId: 'loop', progress: '已完成', mastery: '验证中', advanced: true, revision: 4, needsRevalidation: true };
+      const change = { id: 'old-change', courseId: 'demo', nodeId: 'loop', actorId: 'user', reason: '重新验证', timestamp: '2026-12-01T00:00:00Z' };
+      db.prepare('INSERT INTO states VALUES (?, ?, ?)').run('demo', 'loop', JSON.stringify(after));
+      db.prepare('INSERT INTO changes VALUES (?, ?, ?)').run(change.id, 'demo', JSON.stringify({ ...change, before, after }));
+
+      const normalized = { nodeId: 'loop', status: '已完成', revision: 4, needsRevalidation: true };
+      expect(store.states('demo')).toEqual([normalized]);
+      expect(store.changes('demo')).toEqual([{ ...change,
+        before: { nodeId: 'loop', status: '学习中', revision: 3 },
+        after: normalized,
+      }]);
+      expect(db.prepare('SELECT data FROM states WHERE node_id=?').get('loop')).toEqual({ data: JSON.stringify(after) });
+    } finally { db.close(); store.close(); }
+  });
+
+  it('旧会话的上下文快照使用单一状态字段', async () => {
+    const file = join(await temp(), 'db.sqlite');
+    const store = new SqliteLearningStore(file, seed);
+    const db = new Database(file);
+    try {
+      const spec = {
+        role: 'teacher', course: seed.course,
+        learningState: { progress: '学习中', mastery: '未知' },
+        prerequisites: [{ title: '前置节点', progress: '用户跳过', mastery: '未知' }],
+        routeOutline: [{ title: '当前节点', progress: '已完成', mastery: '已验证', needsRevalidation: true }],
+        previousLearning: [{ currentState: { nodeId: 'previous', progress: '用户跳过', mastery: '未知', revision: 1 } }],
+      };
+      const record = { view: { id: 'legacy-teacher', courseId: 'demo', role: 'teacher', nodeId: 'loop', status: 'open', routeVersion: 1 }, spec };
+      db.prepare('INSERT INTO sessions VALUES (?, ?, ?)').run('legacy-teacher', 'demo', JSON.stringify(record));
+      expect(store.sessions()[0].spec).toEqual({
+        ...spec,
+        learningState: { status: '学习中' },
+        prerequisites: [{ title: '前置节点', status: '已跳过' }],
+        routeOutline: [{ title: '当前节点', status: '已完成', needsRevalidation: true }],
+        previousLearning: [{ currentState: { nodeId: 'previous', status: '已跳过', revision: 1 } }],
+      });
+    } finally { db.close(); store.close(); }
+  });
+});
+
 describe('报告核心与事务', () => {
   it('拒绝不存在的引用、伪造引文和助手消息，不保存无效报告', async () => {
     const { store, core } = await coreFixture();
@@ -219,10 +266,10 @@ describe('报告核心与事务', () => {
     const { store, core } = await coreFixture();
     try {
       const report = await core.bindings('teacher').submitReport(payload);
-      store.setState('demo', { nodeId: 'loop', progress: '用户跳过', mastery: '未知', revision: 2 });
+      store.setState('demo', { nodeId: 'loop', status: '已跳过', revision: 2 });
       const reviewed = await core.bindings('main').reviewReport(report.id, 'approve', '通过');
       expect(reviewed.status).toBe('conflict');
-      expect(store.states('demo')[0]).toMatchObject({ progress: '用户跳过', revision: 2 });
+      expect(store.states('demo')[0]).toMatchObject({ status: '已跳过', revision: 2 });
       expect(store.evidence('demo')).toHaveLength(0);
     } finally { core.close(); }
   });
@@ -269,12 +316,12 @@ describe('报告核心与事务', () => {
       expect(store.changes('demo').filter((item) => item.reportId === report.id)).toHaveLength(1);
     } finally { core.close(); }
   });
-  it('main 拒绝报告时不改变掌握状态', async () => {
+  it('main 拒绝报告时不改变节点状态', async () => {
     const { store, core } = await coreFixture();
     try {
       const report = await core.bindings('teacher').submitReport(payload);
       expect((await core.bindings('main').reviewReport(report.id, 'reject', '依据不足')).status).toBe('rejected');
-      expect(store.states('demo')[0].mastery).toBe('未知'); expect(store.evidence('demo')).toHaveLength(0);
+      expect(store.states('demo')[0].status).toBe('学习中'); expect(store.evidence('demo')).toHaveLength(0);
     } finally { core.close(); }
   });
 });

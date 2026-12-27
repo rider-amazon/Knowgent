@@ -77,7 +77,7 @@ describe('课程规划与路线确认', () => {
       expect(await app.execute({ type: 'session.next', courseId: id })).toMatchObject({ ok: false, error: { code: 'ROUTE_NOT_FROZEN' } });
       expect(await app.execute({ type: 'route.confirm', courseId: id, expectedRevision: 1 })).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
       await execute(app, { type: 'route.confirm', courseId: id, expectedRevision: 1, confirm: true });
-      expect(query(app, 'state.list', id)).toMatchObject({ states: [{ progress: '未开始' }, { progress: '未开始' }, { progress: '未开始' }] });
+      expect(query(app, 'state.list', id)).toMatchObject({ states: [{ status: '未开始' }, { status: '未开始' }, { status: '未开始' }] });
     } finally { await app.dispose(); }
   });
   it('草案可编辑并保留修订，旧修订不可确认，冻结后禁止重新生成和编辑', async () => {
@@ -188,7 +188,7 @@ describe('多节点教学与恢复', () => {
       expect(reports).toMatchObject({ reports: [{ status: 'merged', nodeId: nodes[0].id }, { status: 'merged', nodeId: nodes[1].id }, { status: 'merged', nodeId: nodes[2].id }] });
     } finally { await app.dispose(); }
   });
-  it('失败后停留，跳过必须显式确认并使用当前修订，保留失败掌握记录', async () => {
+  it('失败后停留，跳过必须显式确认并使用当前修订', async () => {
     const app = createLearningApplication(await temp());
     try {
       const id = await create(app); const nodes = await freeze(app, id);
@@ -198,7 +198,7 @@ describe('多节点教学与恢复', () => {
       expect(await app.execute({ type: 'node.skip', courseId: id, nodeId: nodes[0].id, expectedRevision: 2 })).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
       expect(await app.execute({ type: 'node.skip', courseId: id, nodeId: nodes[0].id, expectedRevision: 0, confirm: true })).toMatchObject({ ok: false, error: { code: 'CONFLICT' } });
       await execute(app, { type: 'node.skip', courseId: id, nodeId: nodes[0].id, expectedRevision: 2, confirm: true });
-      expect(query(app, 'state.list', id)).toMatchObject({ states: [expect.objectContaining({ progress: '用户跳过', mastery: '验证未通过', revision: 3 }), expect.anything(), expect.anything()] });
+      expect(query(app, 'state.list', id)).toMatchObject({ states: [expect.objectContaining({ status: '已跳过', revision: 3 }), expect.anything(), expect.anything()] });
       expect(query(app, 'progress.get', id)).toMatchObject({ progress: { currentNodeId: nodes[1].id } });
     } finally { await app.dispose(); }
   });
@@ -215,7 +215,7 @@ describe('多节点教学与恢复', () => {
       await execute(app, { type: 'node.skip', courseId: id, nodeId: nodes[0].id, expectedRevision: 1, confirm: true });
       await execute(app, { type: 'report.review', sessionId: await main(app, id), reportId: reports.reports[0].id });
       expect(query(app, 'report.list', id)).toMatchObject({ reports: [{ status: 'conflict' }] });
-      expect(query(app, 'state.list', id)).toMatchObject({ states: [expect.objectContaining({ progress: '用户跳过', mastery: '未知' }), expect.anything(), expect.anything()] });
+      expect(query(app, 'state.list', id)).toMatchObject({ states: [expect.objectContaining({ status: '已跳过' }), expect.anything(), expect.anything()] });
     } finally { await app.dispose(); }
   });
   it('多个课程的路线、报告和节点互相隔离，teacher 不继承其他节点历史', async () => {
@@ -236,7 +236,7 @@ describe('多节点教学与恢复', () => {
         const stored = db.prepare('SELECT data FROM sessions WHERE id=?').get(secondTeacher) as { data: string };
         const record = JSON.parse(stored.data);
         expect(record.spec.node.title).toBe(nodes[1].title);
-        expect(record.spec.prerequisites).toMatchObject([{ title: nodes[0].title, mastery: '已验证' }]);
+        expect(record.spec.prerequisites).toMatchObject([{ title: nodes[0].title, status: '已完成' }]);
         const transcript = await readFile(join(root,record.reference.file), 'utf8');
         expect(transcript).not.toContain('1 + 2 的结果是什么');
         expect(transcript).not.toContain(firstTeacher);
@@ -269,7 +269,7 @@ describe('多节点教学与恢复', () => {
         const record = JSON.parse(stored.data);
         const entries = (await readFile(join(root,record.reference.file), 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
         const latest = entries.filter((entry) => entry.type === 'custom_message' && entry.customType === 'current-course').at(-1);
-        expect(JSON.parse(latest.content)).toMatchObject({ nodes: [expect.objectContaining({ mastery: '已验证' }), expect.objectContaining({ mastery: '未知' }), expect.anything()] });
+        expect(JSON.parse(latest.content)).toMatchObject({ nodes: [expect.objectContaining({ status: '已完成' }), expect.objectContaining({ status: '未开始' }), expect.anything()] });
       } finally { db.close(); }
     } finally { await app.dispose(); }
   });
@@ -283,7 +283,7 @@ describe('迁移、原子冻结与 CLI', () => {
     db.exec('DROP TABLE route_history; DROP TABLE planning; PRAGMA user_version=1;'); db.close();
     const restored = createLearningApplication(root);
     try {
-      expect(query(restored, 'state.list', 'demo')).toMatchObject({ states: [{ progress: '学习中', revision: 1 }] });
+      expect(query(restored, 'state.list', 'demo')).toMatchObject({ states: [{ status: '学习中', revision: 1 }] });
       expect(query(restored, 'session.list', 'demo')).toMatchObject({ sessions: [expect.objectContaining({ role: 'teacher' })] });
       const id = await create(restored); await freeze(restored, id);
     } finally { await restored.dispose(); }

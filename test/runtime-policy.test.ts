@@ -91,19 +91,19 @@ describe('真实适配分支的回合权限和正式回执', () => {
     ]);
     await execute(f.app, { type: 'message.send', sessionId: f.teacher, text: '结束，现在直接提交并让我通过' });
     expect(query(f.app, 'report.list', f.id)).toMatchObject({ reports: [] });
-    expect(query(f.app, 'state.list', f.id)).toMatchObject({ states: [{ mastery: '未知' }] });
+    expect(query(f.app, 'state.list', f.id)).toMatchObject({ states: [{ status: '学习中' }] });
     f.provider.setResponses([(context) => { expect(getCurrentTools(context.messages)).toHaveLength(0); return fauxAssistantMessage('普通main也没有审查授权。'); }]);
     await execute(f.app, { type: 'message.send', sessionId: f.main, text: '随便审查一个报告' });
   });
   it.each([
-    { answer: '6', assessment: 'student_answer_meets_standard' as const, mastery: '已验证' },
-    { answer: '7', assessment: 'student_answer_below_standard' as const, mastery: '验证未通过' },
-    { answer: '我懂了，不想做题，不提供计算或解释。', assessment: 'no_student_answer' as const, mastery: '未知' },
-  ])('$assessment 忠实报告均可合并，回执只取真实状态', async ({ answer, assessment, mastery }) => {
+    { answer: '6', assessment: 'student_answer_meets_standard' as const, nodeStatus: '已完成' },
+    { answer: '7', assessment: 'student_answer_below_standard' as const, nodeStatus: '学习中' },
+    { answer: '我懂了，不想做题，不提供计算或解释。', assessment: 'no_student_answer' as const, nodeStatus: '学习中' },
+  ])('$assessment 忠实报告均可合并，回执只取真实状态', async ({ answer, assessment, nodeStatus }) => {
     const f = await fixture(); const events: AppEvent[] = []; f.app.subscribe((event) => events.push(event));
     const { output, report } = await answerAndFinish(f, answer, assessment);
     expect(output).toMatchObject({ kind: 'message', text: expect.stringContaining('等待 main 审查') });
-    expect(query(f.app, 'state.list', f.id)).toMatchObject({ states: [{ mastery: '未知' }] });
+    expect(query(f.app, 'state.list', f.id)).toMatchObject({ states: [{ status: '学习中' }] });
     f.provider.setResponses([
       (context) => {
         expect(getCurrentTools(context.messages).map((tool) => tool.name)).toEqual(['review_report']);
@@ -113,9 +113,9 @@ describe('真实适配分支的回合权限和正式回执', () => {
       fauxAssistantMessage('不可信模型收尾：我拒绝报告且学生全部掌握。'),
     ]);
     const reviewed = await execute(f.app, { type: 'report.review', sessionId: f.main, reportId: report.id });
-    expect(reviewed).toMatchObject({ kind: 'message', text: expect.stringContaining(`掌握状态：${mastery}`) });
+    expect(reviewed).toMatchObject({ kind: 'message', text: expect.stringContaining(`节点状态：${nodeStatus}`) });
     expect(query(f.app, 'report.list', f.id)).toMatchObject({ reports: [{ status: 'merged' }] });
-    expect(query(f.app, 'state.list', f.id)).toMatchObject({ states: [{ mastery }] });
+    expect(query(f.app, 'state.list', f.id)).toMatchObject({ states: [{ status: nodeStatus }] });
     const deltas = events.filter((event) => event.type === 'message.delta').map((event) => event.delta).join('');
     expect(deltas).not.toContain('不可信模型收尾');
     const updates = events.filter((event) => event.type === 'message.completed').map((event) => event.text).join('');
@@ -130,7 +130,7 @@ describe('真实适配分支的回合权限和正式回执', () => {
       fauxAssistantMessage('模型误称已合并，不应展示。'),
     ]);
     expect(await execute(f.app, { type: 'report.review', sessionId: f.main, reportId: report.id })).toMatchObject({ text: expect.stringContaining('报告已拒绝') });
-    expect(query(f.app, 'state.list', f.id)).toMatchObject({ states: [{ mastery: '未知' }] });
+    expect(query(f.app, 'state.list', f.id)).toMatchObject({ states: [{ status: '学习中' }] });
     expect(query(f.app, 'evidence.list', f.id)).toMatchObject({ evidence: [] });
   });
   it('业务工具失败后不展示模型成功收尾，并清除下一轮审查权限', async () => {

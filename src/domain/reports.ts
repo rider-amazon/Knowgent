@@ -52,12 +52,14 @@ export interface ReportReviewContext {
 }
 
 export function stateFromReport(before: NodeStateView, payload: ReportPayload): NodeStateView {
+  const { nodeId, revision } = before;
+  if (payload.criteria.every((item) => item.outcome === 'met')) {
+    return { nodeId, status: '已完成', revision: revision + 1 };
+  }
   return {
-    ...before,
-    progress: payload.activityCompleted ? '已完成' : before.progress,
-    mastery: payload.criteria.every((item) => item.outcome === 'met') ? '已验证'
-      : payload.criteria.some((item) => item.outcome === 'not_met') ? '验证未通过' : before.mastery,
-    revision: before.revision + 1,
-    ...(before.advanced !== undefined ? { advanced: before.advanced || payload.criteria.every((item) => item.outcome === 'met'), needsRevalidation: !payload.criteria.every((item) => item.outcome === 'met') } : {}),
+    nodeId,
+    status: before.status === '已完成' ? '已完成' : '学习中',
+    revision: revision + 1,
+    ...(before.status === '已完成' && before.needsRevalidation === true ? { needsRevalidation: true } : {}),
   };
 }

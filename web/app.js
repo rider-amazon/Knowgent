@@ -1054,7 +1054,7 @@ async function startTeacher(courseId,nodeId){
   const readField=(label,value)=>field(label,el('textarea',{readonly:true,rows:2,value:value||'未记录'}));
   const body=el('div',{class:'form-stack'},el('h3',{},'课程背景'),readField('总目标',prepared.course.goal),readField('已有基础',prepared.course.basis),readField('学习深度',prepared.course.depth),el('h3',{},'本次教学任务'),el('strong',{},prepared.node.title),readField('子目标',prepared.node.goal),el('ol',{},prepared.node.criteria.map(c=>el('li',{},c))),el('h3',{},'前序节点有效报告'),el('p',{class:'muted'},'每个节点选择一份已合并报告。完成情况默认进入上下文，学习过程仅按需读取。选择不会更改学习状态；创建后不再同步。'));
   for(const previous of prepared.predecessors){
-    const section=el('section',{class:'handoff-node'},el('h4',{},previous.node.title),el('p',{class:'muted'},`当前状态：${previous.state?.progress??'未开始'} · ${previous.state?.mastery??'未知'}${previous.state?.needsRevalidation?' · 需重新验证':''}`));
+    const section=el('section',{class:'handoff-node'},el('h4',{},previous.node.title),el('p',{class:'muted'},`当前状态：${previous.state?.status??'未开始'}${previous.state?.needsRevalidation?' · 需重新验证':''}`));
     if(!previous.reports.length){const check=el('input',{type:'checkbox','aria-label':`确认报告空缺：${previous.node.title}`});checks.push(check);choices[previous.node.id]=null;section.append(el('p',{},'无符合条件的已合并报告。'),el('label',{},check,' 确认此节点报告空缺，继续创建'));}
     else{
       const pick=el('select',{'aria-label':`有效报告：${previous.node.title}`},el('option',{value:''},'请选择一份报告'),...previous.reports.map(c=>el('option',{value:c.report.id},`路线 v${c.report.routeVersion} · ${timeLabel(c.report.createdAt)} · ${c.report.id.slice(0,8)}`))),preview=el('div',{});

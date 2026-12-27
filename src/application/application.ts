@@ -8,6 +8,7 @@ import type {
 import type { ApplicationPersistence, LearningCoordinator, RuntimeOpenOptions, RuntimeSendOptions, StoredSession } from './learning-ports.ts';
 import type { PlanningCoordinator } from './planning-ports.ts';
 import { passed, progressOf } from '../domain/planning.ts';
+import { nodeStatusOf } from '../domain/types.ts';
 import { ApplicationError } from './errors.ts';
 import {prepareTeacher,selectTeacherContext} from './teacher-context.ts';
 import { operationReceipt } from './operation-receipt.ts';
@@ -79,9 +80,10 @@ export class TeachingApplication implements ApplicationApi {
           if (view.role !== 'main') throw new ApplicationError('FORBIDDEN', '仅 main 可读取课程整体上下文。');
           if(extra.readMainContext)return extra.readMainContext();
           const course = this.courses.course(view.courseId)!;
+          const states = this.courses.states(view.courseId);
           return { goal: course.goal, depth: course.depth, nodes: (this.courses.route(view.courseId)?.nodes ?? []).map((node) => {
-            const state = this.courses.states(view.courseId).find((item) => item.nodeId === node.id);
-            return { title: node.title, progress: state?.progress ?? '未开始', mastery: state?.mastery ?? '未知' };
+            const state = states.find((item) => item.nodeId === node.id);
+            return { title: node.title, ...nodeStatusOf(state) };
           }) };
         },
         submitReport: async (payload: unknown) => {
@@ -220,14 +222,14 @@ export class TeachingApplication implements ApplicationApi {
         ...(handoff?{previousLearning:handoff.previousLearning,...(handoff.conceptProjection?{conceptProjection:handoff.conceptProjection}:{})}:{}),
         fixture: course.fixture,
         ...(node ? { node: { title: node.title, goal: node.goal, criteria: [...node.criteria], ...(node.referenceQuotes?.length ? { referenceQuotes: [...node.referenceQuotes] } : {}) } } : {}),
-        ...(state && this.learning ? { learningState: { progress: state.progress === '未开始' ? '学习中' : state.progress, mastery: state.mastery }, relatedEvidence: [] } : {}),
+        ...(state && this.learning ? { learningState: nodeStatusOf({ ...state, status: state.status === '未开始' ? '学习中' : state.status }), relatedEvidence: [] } : {}),
         ...(node?.dependencies?.length ? { prerequisites: route.nodes.filter((item) => node.dependencies!.includes(item.id)).map((item) => {
           const prerequisite = this.courses.states(course.id).find((entry) => entry.nodeId === item.id)!;
-          return { title: item.title, progress: prerequisite.progress, mastery: prerequisite.mastery };
+          return { title: item.title, ...nodeStatusOf(prerequisite) };
         }) } : {}),
         ...(session.role === 'main' && this.planning ? { routeOutline: route.nodes.map((item) => {
           const current = this.courses.states(course.id).find((entry) => entry.nodeId === item.id);
-          return { title: item.title, progress: current?.progress ?? '未开始', mastery: current?.mastery ?? '未知' };
+          return { title: item.title, ...nodeStatusOf(current) };
         }) } : {}),
       } };
       try {
@@ -246,7 +248,7 @@ export class TeachingApplication implements ApplicationApi {
       this.sessions.set(session.id, session);
       this.conversations.set(session.id, []);
       this.emit(requestId, session.id, { type: 'session.opened', session: structuredClone(session) });
-      if (this.learning && node && state?.progress === '未开始') this.emit(requestId, session.id, { type: 'state.changed', states: this.courses.states(course.id) });
+      if (this.learning && node && state?.status === '未开始') this.emit(requestId, session.id, { type: 'state.changed', states: this.courses.states(course.id) });
       return { ok: true, requestId, data: { kind: 'session', session: structuredClone(session) } };
     }
 

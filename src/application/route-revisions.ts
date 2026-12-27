@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Check } from 'typebox/value';
 import { CanvasSchema, orderedNodes, type Canvas } from '../domain/route-editor.ts';
 import { validateConceptOrder, validateConcepts } from '../domain/concepts.ts';
-import type { RouteView } from '../domain/types.ts';
+import type { NodeStateView, RouteView } from '../domain/types.ts';
 import { passed, progressOf } from '../domain/planning.ts';
 import type { SqliteLearningStore } from '../adapters/sqlite-learning-store.ts';
 import { ApplicationError } from './errors.ts';
@@ -68,17 +68,19 @@ export class RouteRevisions {
       const currentIndex=current ? nodes.findIndex(n=>n.id===current) : nodes.length;
       const affected=nodes.filter(n=>{
         const before=old?.nodes.find(x=>x.id===n.id), state=states.find(s=>s.nodeId===n.id);
-        return before && state && state.progress!=='未开始' && (before.goal!==n.goal || JSON.stringify(before.criteria)!==JSON.stringify(n.criteria));
+        return before && state && state.status!=='未开始' && (before.goal!==n.goal || JSON.stringify(before.criteria)!==JSON.stringify(n.criteria));
       });
       if(affected.some(n=>!['keep','revalidate'].includes(choices[n.id]))) throw new ApplicationError('INVALID_INPUT','需逐项选择保留状态或重新验证。');
       const route:RouteView={courseId,version:old?.status==='frozen'?baseVersion+1:1,revision:(old?.revision??0)+1,status:'frozen',nodes,...(canvas.concepts?{concepts:structuredClone(canvas.concepts)}:{}),...(canvas.conceptRelations?{conceptRelations:structuredClone(canvas.conceptRelations)}:{}),title:canvas.title,goal:canvas.goal,depth:canvas.depth,confirmedAt:new Date().toISOString()};
       for(const [i,n] of nodes.entries()) {
         const before=states.find(s=>s.nodeId===n.id);
-        const advanced=before ? passed(before) || i<currentIndex : i<currentIndex;
         const revalidate=affected.some(x=>x.id===n.id) && choices[n.id]==='revalidate';
-        const after={...(before ?? {nodeId:n.id,progress:'未开始' as const,mastery:'未知' as const,revision:0}),advanced,
-          ...(i<currentIndex && !passed(before)?{progress:'用户跳过' as const}:{}),
-          ...(revalidate?{needsRevalidation:true,mastery:'验证中' as const}:{}),revision:(before?.revision??-1)+1};
+        const after: NodeStateView = {
+          nodeId: n.id,
+          status: i<currentIndex && !passed(before) ? '已跳过' : before?.status ?? '未开始',
+          ...(revalidate || before?.needsRevalidation ? { needsRevalidation: true } : {}),
+          revision: (before?.revision ?? -1) + 1,
+        };
         this.store.setState(courseId,after);
         if(before) this.store.addChange({id:randomUUID(),courseId,nodeId:n.id,actorId:'user',before,after,reason:revalidate?'路线变更：用户选择重新验证，不回退主线':`路线版本 ${route.version}：保留／映射主线`,timestamp:new Date().toISOString()});
       }

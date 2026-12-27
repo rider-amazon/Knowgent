@@ -118,7 +118,7 @@ describe('顺序6持久化侧聊', () => {
     expect(output.before).toMatchObject({ id: s.id, role: 'side', status: 'closed', sourceSessionId: main });
     expect(JSON.stringify(output.history)).toContain('SOURCE_INHERITED'); expect(JSON.stringify(output.history)).toContain('SIDE_BEFORE_RESTART');
     expect(JSON.stringify(output.history)).toContain('NEW_PROCESS_SIDE_ONLY'); expect(JSON.stringify(output.source)).not.toContain('NEW_PROCESS_SIDE_ONLY');
-    expect(output.reports.reports).toEqual([]); expect(output.states.states[0].mastery).toBe('未知');
+    expect(output.reports.reports).toEqual([]); expect(output.states.states[0].status).toBe('未开始');
   });
   it('侧聊内容不自动进入新的正式teacher，也不产生正式证据', async () => {
     const root = await temp(); const app = tracked(root); const teacher = await open(app, 'teacher'); const s = await side(app, teacher);

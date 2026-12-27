@@ -21,7 +21,7 @@ export function createDemoApplication(dataRoot = defaultDataRoot('demo')): Teach
     route: { courseId: 'demo', version: 1, status: 'frozen', nodes: [{
       id: 'loop', title: '循环', goal: '独立编写基础循环', criteria: ['完成一个循环练习'],
     }] },
-    states: [{ nodeId: 'loop', progress: '未开始', mastery: '未知', revision: 0 }],
+    states: [{ nodeId: 'loop', status: '未开始', revision: 0 }],
   });
   return new TeachingApplication(courses, new PiDemoRuntime(dataRoot));
 }
@@ -32,7 +32,7 @@ export function createLearningApplication(dataRoot = defaultDataRoot(), options:
     route: { courseId: 'demo', version: 1, status: 'frozen', nodes: [{
       id: 'loop', title: '循环求和', goal: '理解 range(4) 迭代及累加', criteria: ['正确计算 sum(range(4)) 的结果'],
     }] },
-    states: [{ nodeId: 'loop', progress: '未开始', mastery: '未知', revision: 0 }],
+    states: [{ nodeId: 'loop', status: '未开始', revision: 0 }],
   });
   const runtime = new PiLearningRuntime(join(dataRoot, 'pi'), (id) => store.sessions().find((record) => record.view.id === id)?.reference, options.model);
   const learning = new ReportCoordinator(store, (id, entryId) => runtime.readOriginal(id, entryId));

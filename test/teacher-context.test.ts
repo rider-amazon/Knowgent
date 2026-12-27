@@ -24,7 +24,7 @@ describe('teacher 学习交接',()=>{
       app.store.saveCourse({id:'context',title:'交接测试',goal:'总目标',depth:'基础',fixture:false});
       app.store.savePlanning({courseId:'context',revision:1,status:'frozen',input:{goal:'总目标',basis:'会加法',depth:'基础'},questions:[]});
       app.store.saveRoute({courseId:'context',version:1,status:'frozen',nodes:['A','B','C'].map((id,i)=>({id,title:id,goal:id+'目标',criteria:['标准'],dependencies:i?[['A','B'][i-1]]:[]}))});
-      for(const id of ['A','B','C'])app.store.setState('context',{nodeId:id,progress:'用户跳过',mastery:'未知',revision:0,advanced:true});
+      for(const id of ['A','B','C'])app.store.setState('context',{nodeId:id,status:'已跳过',revision:0});
       await run({type:'settings.update',expectedRevision:0,patch:{model:{provider:'groq',model:'openai/gpt-oss-20b'}},apiKey:'fake-context-key',apiKeyProvider:'groq'});
       const source=(await run({type:'session.open-teacher',courseId:'context',nodeId:'A'})).session;
       const report:any={id:'selected',courseId:'context',nodeId:'A',teacherId:source.id,routeVersion:1,stateRevision:0,status:'merged',createdAt:'2026-01-01',payload:{activityCompleted:true,completionSummary:'只含完成情况',criteria:[{index:0,outcome:'met',reason:'判断理由',evidence:[]}],learningProcess:[{topic:'地址分配',observation:'旧错误秘密',evidence:[]}]}};
@@ -34,7 +34,7 @@ describe('teacher 学习交接',()=>{
       const p=await query({type:'teacher.prepare',courseId:'context',nodeId:'B'});
       expect((await app.execute({type:'session.open-teacher',courseId:'context',nodeId:'B'})) as any).toMatchObject({ok:false});
       expect((await app.execute({type:'session.open-teacher',courseId:'context',nodeId:'B',selection:{fingerprint:p.fingerprint,reports:{A:'foreign'}}})) as any).toMatchObject({ok:false});
-      app.store.setState('context',{nodeId:'A',progress:'已完成',mastery:'已验证',revision:2,advanced:true});
+      app.store.setState('context',{nodeId:'A',status:'已完成',revision:2});
       expect((await app.execute({type:'session.open-teacher',courseId:'context',nodeId:'B',selection:{fingerprint:p.fingerprint,reports:{A:'selected'}}})) as any).toMatchObject({ok:false,error:{code:'CONFLICT'}});
       const fresh=await query({type:'teacher.prepare',courseId:'context',nodeId:'B'});
       const teacher=(await run({type:'session.open-teacher',courseId:'context',nodeId:'B',selection:{fingerprint:fresh.fingerprint,reports:{A:'selected'}}})).session;
@@ -73,7 +73,7 @@ describe('teacher 学习交接',()=>{
     const course={id:'c',title:'c',goal:'g',depth:'d',fixture:true};
     const route:any={courseId:'c',version:1,status:'frozen',nodes:[{id:'A',title:'A',goal:'g',criteria:['k']},{id:'B',title:'B',goal:'g',criteria:['k']}]};
     const report:any={id:'r',nodeId:'A',courseId:'c',routeVersion:1,status:'merged',payload:{activityCompleted:true,criteria:[{index:0,outcome:'met',reason:'不要默认注入过程',evidence:[]}]}};
-    const p=prepareTeacher(course,route,[{nodeId:'A',revision:1,mastery:'已验证',progress:'已完成'}],[report,{...report,id:'reject',status:'rejected'}],'B');
+    const p=prepareTeacher(course,route,[{nodeId:'A',revision:1,status:'已完成'}],[report,{...report,id:'reject',status:'rejected'}],'B');
     expect(p.predecessors[0].reports).toHaveLength(1);
     const context=selectTeacherContext(p,{fingerprint:p.fingerprint,reports:{A:'r'}});
     expect(JSON.stringify(context.previousLearning)).not.toContain('不要默认注入过程');expect(context.previousLearning[0].completion?.summary).toBeNull();

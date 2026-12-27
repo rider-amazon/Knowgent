@@ -25,7 +25,7 @@ function setup(frozen = true) {
       { id: 'loop', title: '循环', goal: '编写循环', criteria: ['独立完成练习'] },
       { id: 'unrelated', title: 'UNRELATED', goal: '不应披露', criteria: ['其他标准'] },
     ] },
-    states: [{ nodeId: 'loop', progress: '未开始', mastery: '未知', revision: 0 }],
+    states: [{ nodeId: 'loop', status: '未开始', revision: 0 }],
   });
   const app = new TeachingApplication(reader, runtime);
   return { app, runtime };
@@ -41,7 +41,7 @@ describe('统一应用接口', () => {
   it('拒绝非法参数与未实现的写操作，不调用运行时', async () => {
     const { app, runtime } = setup();
     for (const input of [null, {}, { type: 'message.send', sessionId: 'x', text: '  ' },
-      { type: 'state.update', mastery: '已验证' },
+      { type: 'state.update', status: '已完成' },
       { type: 'session.open-main', courseId: 'test', role: 'teacher' },
       { type: 'session.open-main', courseId: 'test', requestId: '' }]) {
       expect(await app.execute(input)).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });

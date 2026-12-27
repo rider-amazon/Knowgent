@@ -35,7 +35,7 @@ describe('Pi 演示适配器与 CLI', () => {
       expect(events.map((event) => event.type)).toEqual(expect.arrayContaining(['tool.started', 'tool.completed', 'message.delta', 'run.completed']));
       const history = app.query({ type: 'conversation.get', sessionId: id });
       expect(history).toMatchObject({ ok: true, data: { messages: [expect.objectContaining({ role: 'user' }), expect.objectContaining({ role: 'assistant' })] } });
-      expect(app.query({ type: 'state.list', courseId: 'demo' })).toMatchObject({ ok: true, data: { states: [{ progress: '未开始', mastery: '未知' }] } });
+      expect(app.query({ type: 'state.list', courseId: 'demo' })).toMatchObject({ ok: true, data: { states: [{ status: '未开始' }] } });
     } finally { await app.dispose(); }
   });
 
@@ -105,6 +105,7 @@ describe('Pi 演示适配器与 CLI', () => {
     await runCli(app, input, sink);
     expect(output).toContain('[工具] submit_report');
     expect(output).toContain('[工具] review_report');
-    expect(output).toContain('merged'); expect(output).toContain('已验证');
+    expect(output).toContain('merged'); expect(output).toContain('节点状态：已完成。');
+    expect(output).toContain('"status": "已完成"');
   });
 });

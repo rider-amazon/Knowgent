@@ -6,7 +6,7 @@ import type { ConversationMessage } from '../application/contracts.ts';
 import type { StoredSession } from '../application/learning-ports.ts';
 import type { PlanningStore } from '../application/planning-ports.ts';
 import type { PlanningView } from '../domain/planning.ts';
-import type { CourseView, NodeStateView, RouteView } from '../domain/types.ts';
+import { nodeStatusOf, normalizeNodeState, type CourseView, type NodeStateView, type RouteView } from '../domain/types.ts';
 import type { EvidenceRecord, StateChange, TeachingReport } from '../domain/reports.ts';
 
 export class SqliteLearningStore implements PlanningStore {
@@ -80,12 +80,25 @@ export class SqliteLearningStore implements PlanningStore {
   course(id: string): CourseView | undefined { return this.one('SELECT data FROM courses WHERE id=?', id); }
   route(id: string): RouteView | undefined { return this.one('SELECT data FROM routes WHERE course_id=?', id); }
   routeAtVersion(id:string,version:number):RouteView|undefined {const current=this.route(id);if(current?.version===version)return current;return this.object('route-version',`${id}:${version}`)??this.routeHistory(id).filter(r=>r.version===version).at(-1);}
-  states(id: string): NodeStateView[] { return this.many('SELECT data FROM states WHERE course_id=? ORDER BY rowid', id); }
+  states(id: string): NodeStateView[] {
+    return this.many<unknown>('SELECT data FROM states WHERE course_id=? ORDER BY rowid', id).map(normalizeNodeState);
+  }
   setState(courseId: string, state: NodeStateView): void {
     if(this.object('deleting',courseId))throw new Error('Teaching is being deleted');
     this.db.prepare('INSERT INTO states VALUES (?,?,?) ON CONFLICT(course_id,node_id) DO UPDATE SET data=excluded.data').run(courseId, state.nodeId, JSON.stringify(state));
   }
-  sessions(): StoredSession[] { return this.many('SELECT data FROM sessions ORDER BY rowid'); }
+  sessions(): StoredSession[] {
+    return this.many<StoredSession>('SELECT data FROM sessions ORDER BY rowid').map(record => {
+      const { spec } = record;
+      if (spec.learningState) spec.learningState = nodeStatusOf(spec.learningState);
+      if (spec.prerequisites) spec.prerequisites = spec.prerequisites.map(node => ({ title: node.title, ...nodeStatusOf(node) }));
+      if (spec.routeOutline) spec.routeOutline = spec.routeOutline.map(node => ({ title: node.title, ...nodeStatusOf(node) }));
+      for (const item of spec.previousLearning ?? []) {
+        if (item.currentState) item.currentState = normalizeNodeState(item.currentState);
+      }
+      return record;
+    });
+  }
   saveSession(record: StoredSession): void {
     if(this.isSessionBlocked(record.view.id,record.view.courseId))throw new Error('Session is being deleted');
     if(record.reference)record.reference=resolveSessionReference(this.dataRoot,record.reference).reference;
@@ -122,7 +135,13 @@ export class SqliteLearningStore implements PlanningStore {
   }
   evidence(id: string): EvidenceRecord[] { return this.many('SELECT data FROM evidence WHERE course_id=? ORDER BY rowid', id); }
   addEvidence(item: EvidenceRecord): void { this.db.prepare('INSERT INTO evidence VALUES (?,?,?,?)').run(item.id, item.courseId, item.reportId, JSON.stringify(item)); }
-  changes(id: string): StateChange[] { return this.many('SELECT data FROM changes WHERE course_id=? ORDER BY rowid', id); }
+  changes(id: string): StateChange[] {
+    return this.many<StateChange>('SELECT data FROM changes WHERE course_id=? ORDER BY rowid', id).map(change => ({
+      ...change,
+      ...(change.before ? { before: normalizeNodeState(change.before) } : {}),
+      ...(change.after ? { after: normalizeNodeState(change.after) } : {}),
+    }));
+  }
   addChange(item: StateChange): void { this.db.prepare('INSERT INTO changes VALUES (?,?,?)').run(item.id, item.courseId, JSON.stringify(item)); }
   close(): void { this.db.close(); }
   object<T>(kind: string, id: string): T | undefined {

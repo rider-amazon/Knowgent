@@ -14,8 +14,31 @@ export const ConceptRelationSchema = Type.Object({ from: id, to: id, type: Conce
 export type ConceptRelation = Static<typeof ConceptRelationSchema>;
 export const ConceptOutcomeSchema = Type.Union([Type.Literal('solid'), Type.Literal('fragile'), Type.Literal('regressed'), Type.Literal('not_tested')]);
 export type ConceptOutcome = Static<typeof ConceptOutcomeSchema>;
-const evidence = Type.Array(Type.Object({ entryId: id, quote: text }, { additionalProperties: false }), { minItems: 1, maxItems: 10 });
-export const ConceptAssessmentSchema = Type.Object({ conceptId: id, outcome: ConceptOutcomeSchema, note: text, evidence }, { additionalProperties: false });
+export const ConceptFactsSchema = Type.Object({
+  tested: Type.Boolean({ description: '本节是否有针对该概念的真实学生作答（仅自述已懂、拒答或只听讲解均为 false）。' }),
+  answeredCorrectly: Type.Boolean({ description: '针对该概念的最终学生作答是否正确；tested 为 false 时必须为 false。' }),
+  neededScaffolding: Type.Boolean({ description: '作答过程是否依赖教师提示、纠错示范或对照刚给出的公式/速查表才答对。' }),
+  independentTransferPassed: Type.Boolean({ description: '是否在无提示、无刚给对照表的情况下，独立答对了至少 1 道新变体或迁移题并给出正确机制依据。' }),
+  hasResidualConfusion: Type.Boolean({ description: '本节后半程或收尾阶段，学生是否仍对该概念存在核心混淆或提出基础疑问。' }),
+  priorConceptRegressed: Type.Boolean({ description: '若该概念为前置已学概念，本节迁移应用时是否出现明显遗忘或根本性误用；本节新学概念填 false。' }),
+}, { additionalProperties: false });
+export type ConceptFacts = Static<typeof ConceptFactsSchema>;
+
+export function deriveConceptOutcome(facts: ConceptFacts): ConceptOutcome {
+  if (!facts.tested) return 'not_tested';
+  if (facts.priorConceptRegressed && (!facts.answeredCorrectly || !facts.independentTransferPassed)) return 'regressed';
+  if (!facts.answeredCorrectly) return 'fragile';
+  if (facts.hasResidualConfusion) return 'fragile';
+  if (facts.neededScaffolding && !facts.independentTransferPassed) return 'fragile';
+  if (!facts.independentTransferPassed) return 'fragile';
+  return 'solid';
+}
+
+const evidence = Type.Array(Type.Object({ entryId: id, quote: text }, { additionalProperties: false }), { maxItems: 10 });
+export const ConceptSubmissionSchema = Type.Object({ conceptId: id, facts: ConceptFactsSchema, note: text, evidence }, { additionalProperties: false });
+export const ConceptAssessmentSchema = Type.Object({
+  conceptId: id, outcome: ConceptOutcomeSchema, note: text, evidence, facts: Type.Optional(ConceptFactsSchema),
+}, { additionalProperties: false });
 export type ConceptAssessment = Static<typeof ConceptAssessmentSchema>;
 
 export function validateConcepts(concepts: readonly ConceptDefinition[] = [], relations: readonly ConceptRelation[] = [], nodeConceptIds: readonly string[] = []): void {
@@ -74,7 +97,7 @@ export function projectKnownSet(route: RouteView, states: readonly NodeStateView
       }
     }
     if (!result.evidenceRefs.length && route.nodes.some(node => node.conceptIds?.includes(concept.id)
-      && states.some(state => state.nodeId === node.id && state.progress === '用户跳过'))) result.status = 'skipped';
+      && states.some(state => state.nodeId === node.id && state.status === '已跳过'))) result.status = 'skipped';
     return result;
   });
 }

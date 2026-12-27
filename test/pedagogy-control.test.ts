@@ -13,7 +13,7 @@ const route: RouteView = { courseId: course.id, version: 1, status: 'frozen', co
   nodes: [{ id: 'n1', title: '一', goal: '一', criteria: ['标准'], conceptIds: ['a', 'e'] },
     { id: 'n2', title: '二', goal: '二', criteria: ['标准'], conceptIds: ['a', 'b'] },
     { id: 'n3', title: '三', goal: '三', criteria: ['标准'], conceptIds: ['a', 'c', 'd'] }] };
-const states: NodeStateView[] = route.nodes.map(node => ({ nodeId: node.id, progress: '用户跳过', mastery: '未知', revision: 0 }));
+const states: NodeStateView[] = route.nodes.map(node => ({ nodeId: node.id, status: '已跳过', revision: 0 }));
 const report: TeachingReport = { id: 'selected', courseId: course.id, nodeId: 'n1', teacherId: 'teacher', routeVersion: 1, stateRevision: 0, status: 'merged', createdAt: '2026-12-01',
   payload: { activityCompleted: true, criteria: [{ index: 0, outcome: 'met', reason: '完成', evidence }],
     conceptAssessments: [{ conceptId: 'a', outcome: 'solid', note: '独立验证', evidence }] } };
@@ -57,6 +57,21 @@ describe('T7 原始学生消息证据核对', () => {
     await coordinator.bindings('teacher').submitReport(report.payload);
     expect(saveReport).toHaveBeenCalledOnce();
     expect(read.mock.calls.every(([session]) => session === 'teacher')).toBe(true);
+  });
+  it('已检验概念必须有原始引文，未检验概念允许无引文', async () => {
+    const { coordinator, saveReport } = setup();
+    const facts = {
+      tested: true, answeredCorrectly: true, neededScaffolding: false, independentTransferPassed: true,
+      hasResidualConfusion: false, priorConceptRegressed: false,
+    };
+    const assessment = { ...report.payload.conceptAssessments![0], facts, evidence: [] };
+    await expect(coordinator.bindings('teacher').submitReport({ ...report.payload, conceptAssessments: [assessment] }))
+      .rejects.toThrow('已检验概念（tested=true）必须提供至少 1 条原始学生作答引文');
+    expect(saveReport).not.toHaveBeenCalled();
+
+    const untested = { ...assessment, outcome: 'not_tested', facts: { ...facts, tested: false, answeredCorrectly: false, independentTransferPassed: false } };
+    await coordinator.bindings('teacher').submitReport({ ...report.payload, conceptAssessments: [untested] });
+    expect(saveReport).toHaveBeenCalledOnce();
   });
   it('伪造概念引文拒绝保存', async () => {
     const { coordinator, saveReport } = setup(); const payload = structuredClone(report.payload);

@@ -1,6 +1,6 @@
 import type { ConversationMessage, CourseReader, RuntimeSessionSpec, SessionView } from './contracts.ts';
 import type { EvidenceRecord, ReportPayload, ReportReviewContext, StateChange, TeachingReport } from '../domain/reports.ts';
-import type { NodeStateView } from '../domain/types.ts';
+import type { NodeStateView, NodeStatusView } from '../domain/types.ts';
 
 // Persisted file is relative to the application data root; SDK-local references may be absolute.
 export interface RuntimeReference { sessionId: string; file: string }
@@ -54,7 +54,7 @@ export interface RuntimeBindings {
   web?: WebTools;
   submitReport(payload: unknown): Promise<TeachingReport>;
   reviewReport(reportId: string, decision: 'approve' | 'reject', reason: string): Promise<TeachingReport>;
-  readMainContext?(): { goal: string; depth: string; nodes: Array<{ title: string; progress: NodeStateView['progress']; mastery: NodeStateView['mastery'] }> };
+  readMainContext?(): { goal: string; depth: string; nodes: Array<{ title: string } & NodeStatusView> };
 }
 export interface RuntimeOpenOptions { reference?: RuntimeReference; bindings?: RuntimeBindings; allowEmpty?: boolean; cloneFrom?: string; readFile?: RuntimeBindings['readFile']; listFiles?: RuntimeBindings['listFiles']; documents?: DocumentTools; web?: WebTools }
 export type RuntimeSendOptions = { mode: 'finish' } | { mode: 'review'; context: ReportReviewContext };

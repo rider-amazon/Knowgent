@@ -11,7 +11,7 @@ function numberNodes(canvas){const ids=new Set(canvas.nodes.map(n=>n.id)),next=n
 function removeNode(data,id){const incoming=data.edges.filter(e=>e.to===id),outgoing=data.edges.filter(e=>e.from===id);data.nodes=data.nodes.filter(n=>n.id!==id);data.edges=data.edges.filter(e=>e.from!==id&&e.to!==id);if(incoming.length===1&&outgoing.length===1&&incoming[0].from!==outgoing[0].to)data.edges.push({from:incoming[0].from,to:outgoing[0].to});}
 const targets={formal:'正式路线',draft:'路线草案',proposal:'修订提案','legacy-draft':'路线草案'};
 const editorStatus={editing:'待确认',stale:'基线已过期',applied:'已应用',rejected:'已拒绝'};
-function affected(formal,canvas,states){return canvas.nodes.filter(n=>{const b=formal?.nodes.find(o=>o.id===n.id),state=states.find(s=>s.nodeId===n.id);return b&&state&&state.progress!=='未开始'&&(b.goal!==n.goal||JSON.stringify(b.criteria)!==JSON.stringify(n.criteria));});}
+function affected(formal,canvas,states){return canvas.nodes.filter(n=>{const b=formal?.nodes.find(o=>o.id===n.id),state=states.find(s=>s.nodeId===n.id);return b&&state&&state.status!=='未开始'&&(b.goal!==n.goal||JSON.stringify(b.criteria)!==JSON.stringify(n.criteria));});}
 function decisions(title,message,impact,save,extra){
   const selectors=impact.map(n=>[n.id,el('select',{'aria-label':`${n.title} 的学习状态`},el('option',{value:''},'请选择'),el('option',{value:'keep'},'保留当前状态'),el('option',{value:'revalidate'},'需重新验证'))]);
   const submit=btn('确认应用',act(async()=>{if(selectors.some(([,s])=>!s.value))throw new Error('请为每个受影响节点选择学习状态。');submit.disabled=true;try{await save(Object.fromEntries(selectors.map(([id,s])=>[id,s.value])));dlg.close();}finally{submit.disabled=false;}}),'primary');
@@ -52,7 +52,7 @@ export function routeView(container,tab,ctx){
     if(target==='formal'&&formal?.status==='frozen'){
       menu.append(el('strong',{},'节点教学'),...previous.map(s=>btn(`${s.createdAt?new Date(s.createdAt).toLocaleString('zh-CN'):'历史会话'} · ${s.status==='running'?'生成中':s.status==='closed'?'已结束':'已打开'}`,()=>ctx.openSession(s),'subtle')));
       const start=btn('开始新教学',act(()=>ctx.startTeacher(courseId,n.id)),'primary');
-      const state=states.find(s=>s.nodeId===n.id);const eligible=n.id===progress?.currentNodeId||state?.advanced===true||['已验证'].includes(state?.mastery)||['已完成','诊断通过','用户跳过'].includes(state?.progress);
+      const state=states.find(s=>s.nodeId===n.id);const eligible=n.id===progress?.currentNodeId||state?.status==='已完成'||state?.status==='已跳过';
       if(!eligible){start.disabled=true;start.title='尚未到达该节点';}menu.append(start);
     }
     menu.append(btn('查看详情',act(async()=>{if(!await discardDetail())return;detailId=n.id;detailEditing=false;detailDraft=null;renderDetails();})));
@@ -67,7 +67,7 @@ export function routeView(container,tab,ctx){
       card.append(grip);
       if(editingNode===n.id){const title=el('input',{value:n.title,'aria-label':'节点名称'}),goal=el('textarea',{value:n.goal,'aria-label':'节点目标'}),criteria=el('textarea',{value:n.criteria.join('\n'),'aria-label':'通过标准'});
         card.append(el('div',{class:'node-fields'},field('名称',title),field('目标',goal),field('通过标准（每行一项）',criteria),btn('完成编辑',()=>{n.title=title.value;n.goal=goal.value;n.criteria=criteria.value.split('\n').map(s=>s.trim()).filter(Boolean);editingNode=null;changed();},'primary')));
-      }else card.append(el('p',{class:'node-goal'},n.goal||'双击编辑节点内容'),el('div',{class:'node-state'},state?badge(state.needsRevalidation?'需重新验证':state.mastery,state.needsRevalidation?'warn':''):badge('未学习'),n.criteria.length?el('span',{},`${n.criteria.length} 项标准`):null));
+      }else card.append(el('p',{class:'node-goal'},n.goal||'双击编辑节点内容'),el('div',{class:'node-state'},state?badge(state.needsRevalidation?'需重新验证':state.status,state.needsRevalidation?'warn':state.status==='已完成'?'accent':''):badge('未开始'),n.criteria.length?el('span',{},`${n.criteria.length} 项标准`):null));
       if(!editing)card.append(nodeMenu(n,card));
       if(editing){card.append(el('div',{class:'graph-resize',title:'调整卡片大小','aria-hidden':'true'}));card.ondblclick=e=>{if(e.target.closest('button,input,textarea'))return;e.stopPropagation();editingNode=n.id;selected=n.id;draw();nodeLayer.querySelector('.editing-node input')?.focus();};}
       grip.onpointerdown=e=>{
@@ -141,8 +141,8 @@ export function routeView(container,tab,ctx){
   }
   async function skipCurrent(){
     const node=data.nodes.find(n=>n.id===progress?.currentNodeId),state=states.find(s=>s.nodeId===node?.id);if(!node||!state)return;
-    if(!await ctx.confirm('跳过当前节点？',`明确跳过「${node.title}」后可以推进主线。跳过不表示已验证。`,'确认跳过'))return;
-    await command({type:'node.skip',courseId,nodeId:node.id,expectedRevision:state.revision,confirm:true});await ctx.refresh();await load(true);notice('已记录为用户跳过，未标记为已验证。');
+    if(!await ctx.confirm('跳过当前节点？',`明确跳过「${node.title}」后可以推进主线。跳过不表示已完成学习。`,'确认跳过'))return;
+    await command({type:'node.skip',courseId,nodeId:node.id,expectedRevision:state.revision,confirm:true});await ctx.refresh();await load(true);notice('已记录为已跳过，未标记为已完成。');
   }
   function renderHead(){
     if(disposed||!data)return;

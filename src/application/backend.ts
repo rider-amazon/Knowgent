@@ -7,6 +7,7 @@ import { Type } from 'typebox';
 import { BackendCommandSchema, BackendQuerySchema } from './backend-contracts.ts';
 import {prepareTeacher} from './teacher-context.ts';
 import {progressOf} from '../domain/planning.ts';
+import { nodeStatusOf } from '../domain/types.ts';
 import { TeachingApplication } from './application.ts';
 import { SqliteLearningStore } from '../adapters/sqlite-learning-store.ts';
 import { PiLearningRuntime } from '../adapters/pi-learning-runtime.ts';
@@ -37,7 +38,7 @@ export class TeachingBackend {
   private readonly connectionTestKeys=new Map<string,string>();
   constructor(root:string, options:{model?:ModelSelection}={}) {
     this.root=root;
-    this.store=new SqliteLearningStore(join(root,'teaching.sqlite'),{course:{id:'demo',title:'离线示例',goal:'学习 Python 循环基础',depth:'基础',fixture:true},route:{courseId:'demo',version:1,status:'frozen',nodes:[{id:'loop',title:'循环求和',goal:'计算循环求和',criteria:['正确计算 sum(range(4)) 的结果']}]},states:[{nodeId:'loop',progress:'未开始',mastery:'未知',revision:0}]});
+    this.store=new SqliteLearningStore(join(root,'teaching.sqlite'),{course:{id:'demo',title:'离线示例',goal:'学习 Python 循环基础',depth:'基础',fixture:true},route:{courseId:'demo',version:1,status:'frozen',nodes:[{id:'loop',title:'循环求和',goal:'计算循环求和',criteria:['正确计算 sum(range(4)) 的结果']}]},states:[{nodeId:'loop',status:'未开始',revision:0}]});
     this.settings=new LocalSettings(this.store,join(root,'pi'));
     if(options.model&&!this.settings.get().model)this.store.put('settings','global','',{...this.settings.get(),model:options.model});
     this.runtime=new PiLearningRuntime(join(root,'pi'),id=>this.store.sessions().find(s=>s.view.id===id)?.reference,options.model ?? this.settings.get().model);
@@ -75,7 +76,7 @@ export class TeachingBackend {
         fetch:async url=>this.settings.webFetch(url),
       },
       suggestFinish:()=>{const s=this.session(id);if(s.view.role!=='teacher')throw new ApplicationError('FORBIDDEN','仅teacher可建议收尾。');return this.card('teaching.finish-suggested',{sessionId:id,courseId:s.view.courseId});},
-      readMainContext:()=>{const s=this.session(id);if(s.view.role!=='main')throw new ApplicationError('FORBIDDEN','仅main可读整体规划。');const c=this.course(s.view.courseId),r=this.store.route(c.id),states=this.store.states(c.id);return {goal:c.goal,depth:c.depth,route:r,planning:this.store.planning(c.id),proposal:this.revisions.get(c.id,'proposal'),notifications:this.store.objects<{courseId:string}>('notification').filter(n=>n.courseId===c.id),nodes:(r?.nodes??[]).map(n=>({title:n.title,progress:states.find(s=>s.nodeId===n.id)?.progress??'未开始',mastery:states.find(s=>s.nodeId===n.id)?.mastery??'未知'}))};},
+      readMainContext:()=>{const s=this.session(id);if(s.view.role!=='main')throw new ApplicationError('FORBIDDEN','仅main可读整体规划。');const c=this.course(s.view.courseId),r=this.store.route(c.id),states=this.store.states(c.id);return {goal:c.goal,depth:c.depth,route:r,planning:this.store.planning(c.id),proposal:this.revisions.get(c.id,'proposal'),notifications:this.store.objects<{courseId:string}>('notification').filter(n=>n.courseId===c.id),nodes:(r?.nodes??[]).map(n=>({title:n.title,...nodeStatusOf(states.find(s=>s.nodeId===n.id))}))};},
       plan:async input=>{const s=this.session(id);if(s.view.role!=='main')throw new ApplicationError('FORBIDDEN','仅main可更新需求。');if(!Check(Type.Partial(LearningRequestSchema),input))throw new ApplicationError('INVALID_INPUT','需求格式无效。');const p=this.planning.get(s.view.courseId);if(planningRevision!==undefined&&p.revision!==planningRevision)throw new ApplicationError('CONFLICT','需求在模型运行期间已更新。');const result=this.planning.clarify(p.courseId,p.revision,input);planningRevision=result.revision;return result;},
       propose:async input=>{const s=this.session(id);if(s.view.role!=='main')throw new ApplicationError('FORBIDDEN','仅main可提案。');const courseId=s.view.courseId,target=this.store.route(courseId)?.status==='frozen'?'proposal':'draft';if((this.store.route(courseId)?.version??0)!==openedVersion)throw new ApplicationError('CONFLICT','正式路线在模型运行期间已更新。');const e=this.revisions.save(courseId,target,editorRevisions[target],input);editorRevisions[target]=e.revision;const canvas=e.history[e.cursor];this.card('route',{sessionId:id,courseId,target,revision:e.revision,title:canvas.title,nodeCount:canvas.nodes.length});return e;}};
   }

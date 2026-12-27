@@ -29,7 +29,7 @@ export class ReportCoordinator implements LearningCoordinator {
         if (target < 0 || route.nodes.slice(0, target).some((node) => !passed(this.store.states(record.view.courseId).find((state) => state.nodeId === node.id)))) {
           throw new ApplicationError('PREREQUISITE_NOT_MET', '前置节点尚未通过或明确跳过。');
         }
-        const after = before.progress === '未开始' ? { ...before, progress: '学习中' as const, revision: before.revision + 1 } : before;
+        const after = before.status === '未开始' ? { ...before, status: '学习中' as const, revision: before.revision + 1 } : before;
         if (after !== before) {
           this.store.setState(record.view.courseId, after);
           this.store.addChange({ id: randomUUID(), courseId: record.view.courseId, nodeId: before.nodeId,
@@ -52,10 +52,16 @@ export class ReportCoordinator implements LearningCoordinator {
   }
   private async verifyEvidence(teacherId: string, payload: ReportPayload): Promise<Array<{ entryId: string; text: string }>> {
     const messages = new Map<string, string>();
-    for (const criterion of [...payload.criteria,...(payload.learningProcess??[]).map(p=>({outcome:"not_tested",evidence:p.evidence})),
-      ...(payload.conceptAssessments ?? [])]) {
+    for (const criterion of payload.criteria) {
       if (criterion.outcome !== 'not_tested' && criterion.evidence.length === 0) throw new Error('Observation requires user evidence');
-      for (const ref of criterion.evidence) {
+    }
+    const concepts = payload.conceptAssessments ?? [];
+    for (const concept of concepts) {
+      const tested = concept.facts?.tested ?? (concept.outcome !== 'not_tested');
+      if (tested && concept.evidence.length === 0) throw new Error('已检验概念（tested=true）必须提供至少 1 条原始学生作答引文');
+    }
+    for (const observation of [...payload.criteria, ...(payload.learningProcess ?? []), ...concepts]) {
+      for (const ref of observation.evidence) {
         const original = await this.readOriginal(teacherId, ref.entryId);
         if (!original || original.role !== 'user' || !original.text.includes(ref.quote)) throw new Error('Invalid evidence reference');
         messages.set(ref.entryId, original.text);

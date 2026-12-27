@@ -35,14 +35,13 @@ export interface ProgressView {
   currentNodeId?: string; completedCount: number; verifiedCount: number; skippedCount: number; total: number;
 }
 export function passed(state?: NodeStateView): boolean {
-  if (state?.advanced !== undefined) return state.advanced;
-  return state?.mastery === '已验证' || state?.progress === '诊断通过' || state?.progress === '用户跳过';
+  return state?.status === '已完成' || state?.status === '已跳过';
 }
 export function progressOf(courseId: string, route: RouteView | undefined, states: NodeStateView[]): ProgressView {
   if (!route || route.status !== 'frozen') return { courseId, status: 'not_ready', completedCount: 0, verifiedCount: 0, skippedCount: 0, total: route?.nodes.length ?? 0 };
   const completed = route.nodes.filter((node) => passed(states.find((state) => state.nodeId === node.id)));
   const next = route.nodes.find((node) => !passed(states.find((state) => state.nodeId === node.id)));
   return { courseId, routeVersion: route.version, status: next ? 'learning' : 'completed', currentNodeId: next?.id, completedCount: completed.length,
-    verifiedCount: route.nodes.filter((node) => states.find((state) => state.nodeId === node.id)?.mastery === '已验证').length,
-    skippedCount: route.nodes.filter((node) => states.find((state) => state.nodeId === node.id)?.progress === '用户跳过').length, total: route.nodes.length };
+    verifiedCount: route.nodes.filter((node) => states.find((state) => state.nodeId === node.id)?.status === '已完成').length,
+    skippedCount: route.nodes.filter((node) => states.find((state) => state.nodeId === node.id)?.status === '已跳过').length, total: route.nodes.length };
 }

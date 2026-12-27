@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { Check } from 'typebox/value';
-import { projectKnownSet, validateConceptOrder, validateConcepts, granularityWarnings, type ConceptOutcome } from '../src/domain/concepts.ts';
-import { DraftSchema } from '../src/domain/planning.ts';
+import { projectKnownSet, validateConceptOrder, validateConcepts, granularityWarnings, deriveConceptOutcome, type ConceptFacts, type ConceptOutcome } from '../src/domain/concepts.ts';
+import { DraftSchema, progressOf } from '../src/domain/planning.ts';
 import { CanvasSchema, orderedNodes, type Canvas } from '../src/domain/route-editor.ts';
-import { ReportPayloadSchema, type ReportPayload, type TeachingReport } from '../src/domain/reports.ts';
+import { ReportPayloadSchema, stateFromReport, type ReportPayload, type TeachingReport } from '../src/domain/reports.ts';
 import { SubmissionSchema, submittedReport } from '../src/domain/assessment.ts';
-import type { RouteView } from '../src/domain/types.ts';
+import { normalizeNodeState, type NodeStatus, type RouteView } from '../src/domain/types.ts';
+import { localConceptProjection } from '../src/application/teacher-context.ts';
 
 const concepts = ['shared', 'skipped', 'unseen'].map(id => ({ id, name: id, scopeNote: '概念边界' }));
 const evidence = [{ entryId: 'entry-1', quote: '原始学生回答' }];
@@ -18,6 +19,111 @@ function report(id: string, outcome: ConceptOutcome, day: number, extra: Partial
     stateRevision: 0, status: 'merged', createdAt: `2026-12-${String(day).padStart(2, '0')}T00:00:00Z`,
     payload: { ...payload, conceptAssessments: [{ conceptId: 'shared', outcome, note: '观察结论', evidence }] }, ...extra };
 }
+
+describe('节点状态归一化', () => {
+  const identity = { nodeId: 'n1', revision: 7 };
+
+  it.each<{ legacy: Record<string, unknown>; status: NodeStatus }>([
+    { legacy: { progress: '用户跳过', mastery: '已验证', advanced: true }, status: '已跳过' },
+    { legacy: { progress: '未开始', mastery: '已验证', advanced: false }, status: '已完成' },
+    { legacy: { progress: '诊断通过', mastery: '验证未通过' }, status: '已完成' },
+    { legacy: { progress: '已完成', mastery: '验证中', advanced: true }, status: '已完成' },
+    { legacy: { progress: '学习中', mastery: '未知' }, status: '学习中' },
+    { legacy: { progress: '已完成', mastery: '未知' }, status: '学习中' },
+    { legacy: { progress: '未开始', mastery: '验证未通过' }, status: '学习中' },
+    { legacy: { progress: '未开始', mastery: '验证中' }, status: '学习中' },
+    { legacy: { progress: '未开始', mastery: '自述理解' }, status: '学习中' },
+    { legacy: { progress: '未开始', mastery: '未知', advanced: false }, status: '未开始' },
+    { legacy: {}, status: '未开始' },
+    { legacy: { status: '旧状态', progress: '诊断通过' }, status: '已完成' },
+  ])('旧记录 $legacy 映射为 $status 并保留重新验证标记', ({ legacy, status }) => {
+    expect(normalizeNodeState({ ...identity, ...legacy, needsRevalidation: true })).toEqual({ ...identity, status, needsRevalidation: true });
+  });
+
+  it.each(['未开始', '学习中', '已完成', '已跳过'] satisfies NodeStatus[])('优先使用合法新状态 %s，省略非 true 标记', status => {
+    expect(normalizeNodeState({ ...identity, status, progress: '诊断通过', needsRevalidation: false })).toEqual({ ...identity, status });
+    expect(normalizeNodeState({ ...identity, status, needsRevalidation: 'true' })).toEqual({ ...identity, status });
+  });
+
+  it('未通过复验的已完成节点继续留在主线上，通过后清除重新验证标记', () => {
+    const before = { ...identity, status: '已完成' as const, needsRevalidation: true };
+    const notMet: ReportPayload = { ...payload, criteria: [{ ...payload.criteria[0], outcome: 'not_met' }] };
+    expect(stateFromReport(before, notMet)).toEqual({ ...before, revision: 8 });
+    expect(stateFromReport(before, payload)).toEqual({ ...identity, status: '已完成', revision: 8 });
+  });
+});
+
+const solidFacts: ConceptFacts = {
+  tested: true, answeredCorrectly: true, neededScaffolding: false, independentTransferPassed: true,
+  hasResidualConfusion: false, priorConceptRegressed: false,
+};
+const submission = { activityCompleted: true, criteria: [{ index: 0, assessment: 'student_answer_meets_standard', reason: '完成', evidence }] };
+const conceptSubmission = (facts: Partial<ConceptFacts> = {}, quotes = evidence) => ({
+  conceptId: 'shared', facts: { ...solidFacts, ...facts }, note: '观察结论', evidence: quotes,
+});
+
+describe('概念掌握事实量规', () => {
+  it.each<{ scenario: string; facts: Partial<ConceptFacts>; outcome: ConceptOutcome }>([
+    { scenario: '未检验优先', facts: { tested: false, answeredCorrectly: false, independentTransferPassed: false, priorConceptRegressed: true }, outcome: 'not_tested' },
+    { scenario: '前置概念回退且答错', facts: { priorConceptRegressed: true, answeredCorrectly: false, independentTransferPassed: false }, outcome: 'regressed' },
+    { scenario: '前置概念回退且未通过独立迁移', facts: { priorConceptRegressed: true, independentTransferPassed: false }, outcome: 'regressed' },
+    { scenario: '答错', facts: { answeredCorrectly: false, independentTransferPassed: false }, outcome: 'fragile' },
+    { scenario: '收尾仍有核心混淆', facts: { hasResidualConfusion: true }, outcome: 'fragile' },
+    { scenario: '只靠脚手架答对', facts: { neededScaffolding: true, independentTransferPassed: false }, outcome: 'fragile' },
+    { scenario: '答对原题但未通过独立迁移', facts: { independentTransferPassed: false }, outcome: 'fragile' },
+    { scenario: '纠错后独立迁移通过', facts: { neededScaffolding: true }, outcome: 'solid' },
+    { scenario: '直接独立迁移通过', facts: {}, outcome: 'solid' },
+  ])('$scenario → $outcome', ({ facts, outcome }) => {
+    expect(deriveConceptOutcome({ ...solidFacts, ...facts })).toBe(outcome);
+  });
+
+  it('模型提交的概念条目不能指定 outcome', () => {
+    const input = { ...submission, conceptAssessments: [{ ...conceptSubmission(), outcome: 'solid' }] };
+    expect(Check(SubmissionSchema, input)).toBe(false);
+    expect(() => submittedReport(input)).toThrow('由系统计算 outcome');
+  });
+
+  it.each([
+    { tested: false, answeredCorrectly: true, independentTransferPassed: false },
+    { tested: false, answeredCorrectly: false, independentTransferPassed: true },
+  ])('拒绝未检验却填答对或迁移通过的事实 %#', facts => {
+    expect(() => submittedReport({ ...submission, conceptAssessments: [conceptSubmission(facts, [])] }))
+      .toThrow('未检验概念（tested=false）不能标为已答对或独立迁移通过');
+  });
+
+  it('拒绝已检验但无学生引文的条目', () => {
+    expect(() => submittedReport({ ...submission, conceptAssessments: [conceptSubmission({}, [])] }))
+      .toThrow('已检验概念（tested=true）必须提供至少 1 条原始学生作答引文');
+  });
+
+  it('报告持久化四种推导结果并保留原始事实与证据', () => {
+    const entries = [
+      conceptSubmission(),
+      conceptSubmission({ neededScaffolding: true, independentTransferPassed: false }),
+      conceptSubmission({ priorConceptRegressed: true, independentTransferPassed: false }),
+      conceptSubmission({ tested: false, answeredCorrectly: false, independentTransferPassed: false }, []),
+    ].map((item, index) => ({ ...item, conceptId: 'concept-' + index }));
+    const input = { ...submission, conceptAssessments: entries };
+    expect(Check(SubmissionSchema, input)).toBe(true);
+    const result = submittedReport(input);
+    expect(Check(ReportPayloadSchema, result)).toBe(true);
+    const outcomes = ['solid', 'fragile', 'regressed', 'not_tested'];
+    expect(result.conceptAssessments).toEqual(entries.map((item, index) => ({ ...item, outcome: outcomes[index] })));
+  });
+
+  it('标准全部通过时完成节点，薄弱概念仍传给下一节作为复盘锚点', () => {
+    const lessonRoute = { ...route, nodes: [node('n1'), node('n3')] };
+    const assessment = conceptSubmission({ neededScaffolding: true, independentTransferPassed: false });
+    const result = submittedReport({ ...submission, conceptAssessments: [assessment] });
+    const state = stateFromReport({ nodeId: 'n1', revision: 1, status: '学习中' }, result);
+    const merged = report('r1', 'fragile', 1, { payload: result, routeVersion: lessonRoute.version });
+    expect(state).toEqual({ nodeId: 'n1', status: '已完成', revision: 2 });
+    expect(progressOf(route.courseId, lessonRoute, [state])).toMatchObject({ currentNodeId: 'n3', completedCount: 1, verifiedCount: 1, skippedCount: 0 });
+    expect(localConceptProjection(lessonRoute, [state], [merged], 1).knownAnchors).toEqual([
+      { conceptId: 'shared', name: 'shared', status: 'fragile', relation: 'shared', sourceNodeId: 'n1', note: assessment.note },
+    ]);
+  });
+});
 
 describe('概念 Known Set', () => {
   it('交通路口原则：三个概念、四条标准、三个外部直接先修均不告警', () => {
@@ -97,7 +203,7 @@ describe('概念 Known Set', () => {
     const reports = [late, early];
     const before = structuredClone({ route, reports });
     expect(projectKnownSet(route, [], [early])[0].status).toBe('fragile');
-    const result = projectKnownSet(route, [{ nodeId: 'n2', progress: '用户跳过', mastery: '未知', revision: 0 }], reports);
+    const result = projectKnownSet(route, [{ nodeId: 'n2', status: '已跳过', revision: 0 }], reports);
     expect(result).toEqual([
       { conceptId: 'shared', status: 'solid', evidenceRefs: [{ nodeId: 'n1', reportId: 'r1', routeVersion: 1 }, { nodeId: 'n3', reportId: 'r3', routeVersion: 2 }] },
       { conceptId: 'skipped', status: 'skipped', evidenceRefs: [] },
@@ -114,16 +220,12 @@ describe('概念 Known Set', () => {
     expect(projectKnownSet(route, [], [report('untested', 'not_tested', 1)])[0].status).toBe('unseen');
   });
 
-  it('报告及提交保留概念证据字段，拒绝缺失原始引文的条目', () => {
+  it('持久化报告继续接受无 facts 的旧评估，证据条目仍须包含引文', () => {
     const extended = report('r1', 'solid', 1).payload;
-    const submission = { ...extended, criteria: [{ index: 0, assessment: 'student_answer_meets_standard', reason: '完成', evidence }] };
     expect(Check(ReportPayloadSchema, extended)).toBe(true);
-    expect(Check(SubmissionSchema, submission)).toBe(true);
-    expect(submittedReport(submission)).toEqual(extended);
-    for (const schema of [ReportPayloadSchema, SubmissionSchema]) {
-      const base = schema === ReportPayloadSchema ? extended : submission;
-      expect(Check(schema, { ...base, conceptAssessments: [{ conceptId: 'shared', outcome: 'solid', note: '结论', evidence: [{ entryId: 'entry' }] }] })).toBe(false);
-    }
+    const incompleteEvidence = [{ entryId: 'entry' }];
+    expect(Check(ReportPayloadSchema, { ...extended, conceptAssessments: [{ ...extended.conceptAssessments![0], evidence: incompleteEvidence }] })).toBe(false);
+    expect(Check(SubmissionSchema, { ...submission, conceptAssessments: [{ ...conceptSubmission(), evidence: incompleteEvidence }] })).toBe(false);
   });
 
   it('拦截先修时间倒挂（requires 指向后续节点才首次出现的概念）', () => {

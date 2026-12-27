@@ -115,7 +115,7 @@ describe('multi-engine web search and safe web_fetch', () => {
     const reader = new MemoryCourseReader({
       course: { id: 'c1', title: '测试', goal: '学习基础', depth: '基础', fixture: true },
       route: { courseId: 'c1', version: 1, status: 'frozen', nodes: [{ id: 'n1', title: '节点1', goal: '目标', criteria: ['标准'] }] },
-      states: [{ nodeId: 'n1', progress: '未开始', mastery: '未知', revision: 0 }],
+      states: [{ nodeId: 'n1', status: '未开始', revision: 0 }],
     });
     const app = new TeachingApplication(reader, runtime);
     const events: AppEvent[] = [];
