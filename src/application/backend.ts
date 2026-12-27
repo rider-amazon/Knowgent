@@ -1,10 +1,12 @@
 import { projectKnownSet } from '../domain/concepts.ts';
+import { formatExerciseUserMessage, validateExerciseSpec, validateExerciseSubmission, type ExerciseRecord } from '../domain/exercises.ts';
 import { randomUUID, createHash } from 'node:crypto';
 import { mkdir, realpath, readFile, stat, readdir } from 'node:fs/promises';
 import { join, extname, dirname, isAbsolute, resolve } from 'node:path';
 import { Check } from 'typebox/value';
 import { Type } from 'typebox';
 import { BackendCommandSchema, BackendQuerySchema } from './backend-contracts.ts';
+import { CommandSchema } from './contracts.ts';
 import {prepareTeacher} from './teacher-context.ts';
 import {progressOf} from '../domain/planning.ts';
 import { nodeStatusOf } from '../domain/types.ts';
@@ -75,11 +77,28 @@ export class TeachingBackend {
         search:async(query,count)=>this.settings.webSearch(query,count),
         fetch:async url=>this.settings.webFetch(url),
       },
+      presentExercise: (input, runId) => {
+        const s = this.session(id);
+        if (s.view.role !== 'teacher') throw new ApplicationError('FORBIDDEN', '仅教师会话可出示交互题卡。');
+        const exercise = validateExerciseSpec(input);
+        const record: ExerciseRecord = {
+          id: randomUUID(), sessionId: id, courseId: s.view.courseId, runId,
+          status: 'pending', exercise, createdAt: new Date().toISOString(),
+        };
+        this.store.put('exercise', record.id, record.courseId, record);
+        this.publish('exercise.created', { sessionId: id, courseId: record.courseId, exercise: record });
+        return record;
+      },
       suggestFinish:()=>{const s=this.session(id);if(s.view.role!=='teacher')throw new ApplicationError('FORBIDDEN','仅teacher可建议收尾。');return this.card('teaching.finish-suggested',{sessionId:id,courseId:s.view.courseId});},
       readMainContext:()=>{const s=this.session(id);if(s.view.role!=='main')throw new ApplicationError('FORBIDDEN','仅main可读整体规划。');const c=this.course(s.view.courseId),r=this.store.route(c.id),states=this.store.states(c.id);return {goal:c.goal,depth:c.depth,route:r,planning:this.store.planning(c.id),proposal:this.revisions.get(c.id,'proposal'),notifications:this.store.objects<{courseId:string}>('notification').filter(n=>n.courseId===c.id),nodes:(r?.nodes??[]).map(n=>({title:n.title,...nodeStatusOf(states.find(s=>s.nodeId===n.id))}))};},
       plan:async input=>{const s=this.session(id);if(s.view.role!=='main')throw new ApplicationError('FORBIDDEN','仅main可更新需求。');if(!Check(Type.Partial(LearningRequestSchema),input))throw new ApplicationError('INVALID_INPUT','需求格式无效。');const p=this.planning.get(s.view.courseId);if(planningRevision!==undefined&&p.revision!==planningRevision)throw new ApplicationError('CONFLICT','需求在模型运行期间已更新。');const result=this.planning.clarify(p.courseId,p.revision,input);planningRevision=result.revision;return result;},
       propose:async input=>{const s=this.session(id);if(s.view.role!=='main')throw new ApplicationError('FORBIDDEN','仅main可提案。');const courseId=s.view.courseId,target=this.store.route(courseId)?.status==='frozen'?'proposal':'draft';if((this.store.route(courseId)?.version??0)!==openedVersion)throw new ApplicationError('CONFLICT','正式路线在模型运行期间已更新。');const e=this.revisions.save(courseId,target,editorRevisions[target],input);editorRevisions[target]=e.revision;const canvas=e.history[e.cursor];this.card('route',{sessionId:id,courseId,target,revision:e.revision,title:canvas.title,nodeCount:canvas.nodes.length});return e;}};
   }
+  private exercises(sessionId: string): ExerciseRecord[] {
+    return this.store.objects<ExerciseRecord>('exercise').filter(record => record.sessionId === sessionId)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
   private card(type:string,data:{sessionId:string;courseId:string;[key:string]:unknown}){const card={id:randomUUID(),type,...data};this.store.put('card',card.id,data.courseId,card);this.publish('card.created',{card,...data});return card;}
   private async run(task:Task):Promise<unknown> {
     if(task.command.type==='settings.test'){
@@ -140,6 +159,30 @@ export class TeachingBackend {
       case 'proposal.reject':return this.revisions.reject(c.courseId,c.expectedRevision);
       case 'layout.save':{const before=this.store.object<{revision:number}>('layout',c.courseId);if((before?.revision??0)!==c.expectedRevision)throw new ApplicationError('CONFLICT','布局已更新。');const value={revision:c.expectedRevision+1,value:c.value};this.store.put('layout',c.courseId,c.courseId,value);return value;}
       case 'message.send':case 'session.finish':case 'report.review':return this.scheduler.enqueue(c.sessionId,this.session(c.sessionId).view.courseId,c,this.settings.get().model);
+      case 'exercise.submit': {
+        const { view } = this.session(c.sessionId);
+        if (view.role !== 'teacher') throw new ApplicationError('FORBIDDEN', '仅教师会话可提交交互题作答。');
+        const { exercise, task } = this.store.transaction(() => {
+          const record = this.store.object<ExerciseRecord>('exercise', c.exerciseId);
+          if (!record || record.sessionId !== c.sessionId) {
+            throw new ApplicationError('NOT_FOUND', '当前会话中没有这道交互题。');
+          }
+          const submission = validateExerciseSubmission(record, c);
+          if (view.status === 'closed') throw new ApplicationError('CLOSED', '会话已关闭。');
+          if (this.store.reports(record.courseId).some(report => report.teacherId === c.sessionId)) {
+            throw new ApplicationError('REPORT_FINALIZED', '本次教学已提交报告；再次学习请创建新的 teacher 会话。');
+          }
+          const text = formatExerciseUserMessage(record, submission);
+          const command = { type: 'message.send', sessionId: c.sessionId, requestId: c.requestId, text };
+          if (!Check(CommandSchema, command)) throw new ApplicationError('INVALID_INPUT', '交互题作答无法转换为有效的会话消息。');
+          const updated: ExerciseRecord = { ...record, status: submission.action === 'answer' ? 'submitted' : 'skipped', submission };
+          this.store.put('exercise', updated.id, updated.courseId, updated);
+          const task = this.scheduler.enqueue(c.sessionId, updated.courseId, command, this.settings.get().model);
+          return { exercise: updated, task };
+        });
+        this.publish('exercise.updated', { sessionId: c.sessionId, courseId: exercise.courseId, exercise });
+        return { exercise, task };
+      }
       case 'message.attach':{const grants=[];for(const path of c.files)grants.push(await this.files.authorize(c.sessionId,path,false));return this.scheduler.enqueue(c.sessionId,this.session(c.sessionId).view.courseId,{type:'message.send',sessionId:c.sessionId,requestId:c.requestId,text:`${c.text}\n用户为本会话授权读取的附件路径：${grants.map(g=>g.path).join('\n')}`},this.settings.get().model);}
       case 'queue.edit':return this.scheduler.edit(c.taskId,c.expectedRevision,c.text);
       case 'queue.cancel':return this.scheduler.edit(c.taskId,c.expectedRevision,undefined,true);
@@ -234,7 +277,9 @@ export class TeachingBackend {
             ? (record.spec.node?.conceptIds?.length ? record.spec.node.conceptIds : route?.nodes.find(n => n.id === record.view.nodeId)?.conceptIds)
             : undefined;
           const contextUsage = c.type === 'conversation.get' ? this.runtime.contextUsage?.(c.sessionId) : undefined;
+          const exercises = record ? this.exercises(record.view.id) : [];
           return { ...result, data: { ...result.data, ...(knownSet ? { knownSet } : {}),
+            ...(exercises.length ? { exercises } : {}),
             ...(nodeConcepts?.length ? { conceptIds: nodeConcepts } : {}),
             ...(contextUsage ? { contextUsage } : {}),
             ...(record?.view.role === 'teacher' && record.spec.conceptProjection ? { conceptProjection: record.spec.conceptProjection } : {}) } };
@@ -246,6 +291,7 @@ export class TeachingBackend {
         case 'settings.get':data=await this.settings.view();break;
         case 'settings.models':data=await this.settings.models(c.provider);break;
         case 'file.grants':data=this.files.grants(c.sessionId);break;
+        case 'exercise.list':data=this.exercises(c.sessionId);break;
         case 'card.list':data=this.store.objects<{sessionId:string}>('card').filter(card=>card.sessionId===c.sessionId);break;
         case 'file.read':data=await this.files.read(c.sessionId,c.path);break;
         case 'file.tree':{const root=this.course(c.courseId).workspace!;const target=await resolvedFile(c.path??'.',root);await this.files.assertPublic(target);data=await tree(root,target);break;}

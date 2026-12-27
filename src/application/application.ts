@@ -353,7 +353,7 @@ export class TeachingApplication implements ApplicationApi {
           appendUnique(opened,event.opened);
           this.emit(requestId, session.id, { type: 'tool.completed', runId, toolCallId: event.toolCallId, toolName: event.toolName, isError: event.isError, ...(event.searched?.length?{searched:event.searched}:{}), ...(event.opened?.length?{opened:event.opened}:{}) });
         }
-      }, sendOptions);
+      }, { ...sendOptions, runId });
       if(this.stoppedRuns.has(runId)||this.retired.has(session.id))throw new Error('Stopped or deleted run');
       let text = modelText;
       if (sendOptions) {

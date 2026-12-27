@@ -10,7 +10,7 @@ const store=(key,value)=>{try{localStorage.setItem(key,JSON.stringify(value));}c
 const key='teacher-workbench-v1';
 const empty=()=>({course:null,nav:'chat',tabs:[{id:'slot-0',type:'session',sessionId:null}],active:'slot-0',slot:'slot-0',side:[],sideActive:null,sideOpen:false,leftOpen:true,narrowLeft:false,narrowSide:false,width:270,sideWidth:350,sideMode:'normal',...read('teacher-side-layout',{}),sent:{},drafts:{},collapsed:{},sources:{}});
 let ui=empty(),instance=null,sequence=0,controller,connected=false,settings,streaming,refreshTimer;
-const courses=new Map(),sessions=new Map(),histories=new Map(),tasks=new Map(),partials=new Map(),courseRoutes=new Map(),routeHistories=new Map(),reports=new Map(),detailsVersion=new Map();
+const courses=new Map(),sessions=new Map(),histories=new Map(),tasks=new Map(),partials=new Map(),courseRoutes=new Map(),routeHistories=new Map(),reports=new Map(),detailsVersion=new Map(),exerciseDrafts=new Map();
 const panes=new Map();const paneCleanups={main:null,side:null},renderedIds={main:null,side:null};let navVersion=0,refreshChain=Promise.resolve();
 let settingsTaskView;
 const narrow=matchMedia('(max-width: 1000px)');
@@ -947,6 +947,189 @@ function messageCopyBar(text,role){
   })},icon('copy',14));
   return el('div',{class:`message-actions ${role}`},copyBtn);
 }
+const exerciseKindText={single_choice:'单选题',multi_choice:'多选题',fill_blank:'填空题'};
+const exerciseStatusText={pending:'待作答',submitted:'已作答',skipped:'已跳过'};
+function exerciseDraftFor(record){
+  let d=exerciseDrafts.get(record.id);
+  if(!d){d={selected:new Set(),blanks:{},rationale:'',skipOpen:false,skipNote:'',submitting:false};exerciseDrafts.set(record.id,d);}
+  return d;
+}
+function upsertLocalExercise(sessionId,record){
+  const h=histories.get(sessionId);
+  if(!h||!record?.id)return false;
+  const list=Array.isArray(h.exercises)?[...h.exercises]:[];
+  const idx=list.findIndex(item=>item.id===record.id);
+  if(idx>=0)list[idx]=record;else list.push(record);
+  list.sort((a,b)=>(Date.parse(a.createdAt??'')||0)-(Date.parse(b.createdAt??'')||0));
+  h.exercises=list;
+  return true;
+}
+function renderExerciseCard(record,s,locked){
+  const ex=record.exercise,pending=record.status==='pending',interactive=pending&&!locked;
+  const draft=pending?exerciseDraftFor(record):null;
+  const sub=record.submission;
+  const statusBadge=badge(exerciseStatusText[record.status]??record.status,record.status==='submitted'?'accent':'');
+  const head=el('div',{class:'exercise-head'},
+    el('span',{class:'exercise-kind'},exerciseKindText[ex.kind]??'交互题'),
+    statusBadge
+  );
+  const promptEl=el('div',{class:'exercise-prompt'},markdown(ex.prompt));
+  const body=el('div',{class:'exercise-body'});
+  const canSubmit=()=>{
+    if(!interactive||!draft||draft.submitting)return false;
+    if(ex.kind==='fill_blank')return (ex.blanks??[]).some(b=>(draft.blanks[b.id]??'').trim().length>0);
+    return draft.selected.size>0;
+  };
+  let submitBtn=null,skipConfirmBtn=null;
+  const syncActions=()=>{
+    if(submitBtn){submitBtn.disabled=!canSubmit();submitBtn.textContent=draft?.submitting?'提交中…':'提交作答';}
+    if(skipConfirmBtn){skipConfirmBtn.disabled=Boolean(draft?.submitting);skipConfirmBtn.textContent=draft?.submitting?'提交中…':'确认跳过';}
+  };
+  const doSubmit=async action=>{
+    if(!interactive||!draft||draft.submitting)return;
+    draft.submitting=true;syncActions();
+    try{
+      const payload={type:'exercise.submit',sessionId:s.id,exerciseId:record.id,action};
+      if(action==='answer'){
+        if(ex.kind==='fill_blank'){
+          const blankAnswers={};
+          for(const b of ex.blanks??[]){const v=(draft.blanks[b.id]??'').trim();if(v)blankAnswers[b.id]=v;}
+          payload.blankAnswers=blankAnswers;
+        }else{
+          payload.selectedOptionIds=[...draft.selected];
+        }
+        if(draft.rationale.trim())payload.rationale=draft.rationale.trim();
+      }else if(draft.skipNote.trim()){
+        payload.note=draft.skipNote.trim();
+      }
+      const res=await command(payload);
+      exerciseDrafts.delete(record.id);
+      if(res?.exercise)upsertLocalExercise(s.id,res.exercise);
+      if(res?.task)rememberTask(res.task);
+      updateConversation(s.id,true);
+      await refreshTasks();
+    }catch(error){
+      draft.submitting=false;syncActions();
+      notice(error.message||'提交失败，请重试。',true);
+    }
+  };
+
+  if(ex.kind==='fill_blank'){
+    const blanks=ex.blanks??[];
+    const compactGrid=blanks.length>=2&&blanks.every(b=>b.label.length<=24);
+    const grid=el('div',{class:`exercise-blanks${compactGrid?' two-col':''}`});
+    const inputs=[];
+    for(const [idx,b] of blanks.entries()){
+      const val=pending?(draft.blanks[b.id]??''):(sub?.blankAnswers?.[b.id]??'');
+      const labelEl=el('div',{class:'exercise-blank-label'},markdown(b.label));
+      if(interactive){
+        const inp=el('input',{
+          type:'text',class:'exercise-blank-input',value:val,
+          placeholder:b.placeholder||'输入答案',
+          'data-exercise-field':`${record.id}:blank:${b.id}`,
+          'aria-label':b.label,
+          oninput:e=>{draft.blanks[b.id]=e.target.value;syncActions();},
+          onkeydown:e=>{
+            if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();if(canSubmit())void doSubmit('answer');return;}
+            if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){
+              e.preventDefault();
+              if(inputs[idx+1])inputs[idx+1].focus();
+              else if(rationaleInput)rationaleInput.focus();
+            }
+          }
+        });
+        inputs.push(inp);
+        grid.append(el('div',{class:'exercise-blank-row'},labelEl,inp));
+      }else{
+        const answered=Boolean(val.trim());
+        grid.append(el('div',{class:'exercise-blank-row readonly'},labelEl,el('div',{class:`exercise-blank-val${answered?'':' empty'}`},answered?val:'（未填）')));
+      }
+    }
+    body.append(grid);
+  }else{
+    const list=el('div',{class:'exercise-options',role:ex.kind==='single_choice'?'radiogroup':'group','aria-label':exerciseKindText[ex.kind]});
+    const chosenSet=pending?draft.selected:new Set(sub?.selectedOptionIds??[]);
+    const optionButtons=[];
+    const refreshSelection=()=>{
+      for(const {id,node} of optionButtons){
+        const on=chosenSet.has(id);
+        node.classList.toggle('selected',on);
+        node.setAttribute('aria-checked',String(on));
+      }
+      syncActions();
+    };
+    for(const opt of ex.options??[]){
+      const on=chosenSet.has(opt.id);
+      const marker=el('span',{class:`exercise-opt-key${ex.kind==='multi_choice'?' multi':''}`},opt.id);
+      const text=el('div',{class:'exercise-opt-text'},markdown(opt.text));
+      if(interactive){
+        const optBtn=el('button',{
+          type:'button',class:`exercise-option${on?' selected':''}`,
+          role:ex.kind==='single_choice'?'radio':'checkbox',
+          'aria-checked':String(on),
+          onclick:()=>{
+            if(draft.submitting)return;
+            if(ex.kind==='single_choice'){chosenSet.clear();chosenSet.add(opt.id);}
+            else if(chosenSet.has(opt.id))chosenSet.delete(opt.id);
+            else chosenSet.add(opt.id);
+            refreshSelection();
+          }
+        },marker,text);
+        optionButtons.push({id:opt.id,node:optBtn});
+        list.append(optBtn);
+      }else{
+        list.append(el('div',{class:`exercise-option readonly${on?' selected':' muted-opt'}`},marker,text));
+      }
+    }
+    body.append(list);
+  }
+
+  let rationaleInput=null;
+  if(interactive&&(ex.allowRationale||ex.kind==='fill_blank')){
+    rationaleInput=el('input',{
+      type:'text',class:'exercise-rationale-input',
+      value:draft.rationale,
+      placeholder:ex.kind==='fill_blank'?'补充思路或说明（可选）':'一句话说明理由（可选）',
+      'data-exercise-field':`${record.id}:rationale`,
+      'aria-label':'补充理由（可选）',
+      oninput:e=>{draft.rationale=e.target.value;},
+      onkeydown:e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();if(canSubmit())void doSubmit('answer');}}
+    });
+    body.append(rationaleInput);
+  }else if(!pending&&sub?.rationale){
+    body.append(el('div',{class:'exercise-note-view'},el('span',{class:'exercise-note-tag'},'理由'),el('span',{},sub.rationale)));
+  }else if(record.status==='skipped'){
+    body.append(el('div',{class:'exercise-note-view skipped'},el('span',{class:'exercise-note-tag'},'已跳过'),el('span',{},sub?.note||'暂不作答，先听讲解')));
+  }
+
+  let foot=null;
+  if(interactive){
+    const skipBox=el('div',{class:'exercise-skip-box',hidden:!draft.skipOpen});
+    const skipInput=el('input',{
+      type:'text',class:'exercise-skip-input',
+      value:draft.skipNote,
+      placeholder:'说说卡在哪或想先听哪块（可选，直接确认跳过也可）',
+      'data-exercise-field':`${record.id}:skip`,
+      'aria-label':'跳过原因（可选）',
+      oninput:e=>{draft.skipNote=e.target.value;},
+      onkeydown:e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();void doSubmit('skip');}}
+    });
+    skipConfirmBtn=el('button',{type:'button',class:'button subtle exercise-skip-confirm',onclick:()=>void doSubmit('skip')},'确认跳过');
+    const skipCancelBtn=el('button',{type:'button',class:'button exercise-skip-cancel',onclick:()=>{draft.skipOpen=false;skipBox.hidden=true;}},'取消');
+    skipBox.append(skipInput,el('div',{class:'exercise-skip-actions'},skipCancelBtn,skipConfirmBtn));
+
+    const skipToggle=el('button',{type:'button',class:'exercise-skip-link',onclick:()=>{
+      draft.skipOpen=!draft.skipOpen;
+      skipBox.hidden=!draft.skipOpen;
+      if(draft.skipOpen)skipInput.focus();
+    }},'不会 / 跳过');
+    submitBtn=el('button',{type:'button',class:'button primary exercise-submit-btn',onclick:()=>void doSubmit('answer')},'提交作答');
+    syncActions();
+    foot=el('div',{class:'exercise-foot-wrap'},skipBox,el('div',{class:'exercise-foot'},skipToggle,submitBtn));
+  }
+
+  return el('section',{class:`exercise-card ${record.status}`,'data-exercise-id':record.id,'aria-label':`${exerciseKindText[ex.kind]??'交互题'} · ${exerciseStatusText[record.status]??record.status}`},head,promptEl,body,foot);
+}
 function updateConversation(id,scrollToEnd=false){
   const pane=panes.get(id),s=sessions.get(id);if(!pane||!s)return;
   if(s.role==='side'){const caption=pane.root.querySelector('.chat-heading-text p');if(caption)caption.textContent=`${courses.get(s.courseId)?.title??'教学'} · 来源：${s.sourceDeleted?`${s.sourceDisplayName??'来源会话'} · 已删除`:name(sessions.get(s.sourceSessionId))}`;}
@@ -968,6 +1151,19 @@ function updateConversation(id,scrollToEnd=false){
   const atEnd=pane.transcript.isConnected&&pane.transcript.clientHeight>0
     ? (pane.transcript.scrollHeight-pane.transcript.scrollTop-pane.transcript.clientHeight<100)
     : (pane.paneState?.wasAtEnd??true);
+  const activeEl=document.activeElement;
+  const focusedField=activeEl&&pane.messages.contains(activeEl)?activeEl.getAttribute?.('data-exercise-field'):null;
+  const focusSel=focusedField&&'selectionStart' in activeEl?{start:activeEl.selectionStart,end:activeEl.selectionEnd}:null;
+  const finalized=s.role==='teacher'&&(reports.get(s.courseId)??[]).some(r=>r.teacherId===id);
+  const locked=s.status==='closed'||finalized;
+  const sessionExercises=Array.isArray(history?.exercises)?history.exercises:[];
+  const exercisesByRun=new Map();
+  for(const ex of sessionExercises){
+    const key=ex.runId||'';
+    if(!exercisesByRun.has(key))exercisesByRun.set(key,[]);
+    exercisesByRun.get(key).push(ex);
+  }
+  const placedExercises=new Set();
   const rendered=[];
   const turns=[];
   const prevCount=pane.seenCount;
@@ -977,6 +1173,13 @@ function updateConversation(id,scrollToEnd=false){
     const traceEl=msg.role==='assistant'&&msg.trace?messageTrace({...msg.trace,runId:msg.runId||msg.id}):null;
     const article=el('article',{class:`message ${msg.role}${fresh?' msg-enter':''}`},el('div',{class:'message-label'},msg.role==='user'?'你':roleText[s.role],msg.incomplete?badge('未完成','warn'):null),traceEl,markdown(msg.text),messageCopyBar(msg.text,msg.role));
     rendered.push(article);
+    if(msg.role==='assistant'&&msg.runId&&exercisesByRun.has(msg.runId)){
+      for(const ex of exercisesByRun.get(msg.runId)){
+        if(placedExercises.has(ex.id))continue;
+        placedExercises.add(ex.id);
+        rendered.push(renderExerciseCard(ex,s,locked));
+      }
+    }
     if(msg.role==='user'){
       turns.push({el:article,prompt:msg.text,reply:'',createdAt:msg.createdAt});
     }else if(msg.role==='assistant'){
@@ -993,11 +1196,27 @@ function updateConversation(id,scrollToEnd=false){
     const liveBody=partial.text?markdown(partial.text):(!liveTrace?el('div',{class:'thinking-row'},el('i',{class:'breathe-dot','aria-hidden':'true'}),el('span',{class:'shimmer-text'},'正在准备回复…')):null);
     const liveArticle=el('article',{class:`message assistant live${liveFresh?' msg-enter':''}`},el('div',{class:'message-label'},roleText[s.role],badge(partial.done?'同步中':'生成中','accent')),liveTrace,liveBody);
     rendered.push(liveArticle);
+    if(partial.runId&&exercisesByRun.has(partial.runId)){
+      for(const ex of exercisesByRun.get(partial.runId)){
+        if(placedExercises.has(ex.id))continue;
+        placedExercises.add(ex.id);
+        rendered.push(renderExerciseCard(ex,s,locked));
+      }
+    }
     const lastTurn=turns.at(-1);
     if(lastTurn&&!lastTurn.reply&&partial.text)lastTurn.reply=partial.text;
   }else if(!partial){pane.liveRunId=null;}
+  for(const ex of sessionExercises){
+    if(placedExercises.has(ex.id))continue;
+    placedExercises.add(ex.id);
+    rendered.push(renderExerciseCard(ex,s,locked));
+  }
   if(!rendered.length)rendered.push(el('div',{class:'conversation-empty'},icon(s.role==='main'?'logo':s.role==='side'?'branch':'file',27),el('h3',{},s.role==='main'?'你想学些什么？':s.role==='side'?'开始侧聊':'开始这个节点'),el('p',{class:'muted'},s.role==='main'?'告诉主教学你想学什么、已有基础，以及希望达到的程度。':s.role==='side'?'从来源会话的上下文继续讨论。':'提出问题或发送练习答案；完成后由你明确提交。')));
   pane.messages.replaceChildren(...rendered,...sessionCards(s));
+  if(focusedField){
+    const restored=pane.messages.querySelector(`[data-exercise-field="${CSS.escape(focusedField)}"]`);
+    if(restored){restored.focus({preventScroll:true});if(focusSel&&typeof restored.setSelectionRange==='function'){try{restored.setSelectionRange(focusSel.start,focusSel.end);}catch{}}}
+  }
   pane.updateTurnRail?.(turns);
   if(atEnd||scrollToEnd){
     if(pane.paneState)pane.paneState.wasAtEnd=true;
@@ -1008,9 +1227,8 @@ function updateConversation(id,scrollToEnd=false){
   const entries=active.filter(t=>t.status!=='running').map(t=>el('div',{class:'queue-item'},badge(taskText[t.status],t.status==='paused'?'warn':''),el('span',{title:t.command.text??t.command.type},t.command.text??(t.command.type==='report.review'?'自动审查报告':'提交报告')),t.command.type==='message.send'&&ib('edit','编辑待发消息',()=>editQueued(t)),ib('close','取消待发任务',act(async()=>{await command({type:'queue.cancel',taskId:t.id,expectedRevision:t.revision});await refreshTasks();}))));
   const error=failed&&showFailed?el('div',{class:'queue-item queue-error'},badge(taskText[failed.status],'warn'),el('span',{},failed.result?.error?.message??(typeof failed.result?.error==='string'?failed.result.error:'队列已暂停，原历史已保留。')),failed.status!=='stopped'&&ib('retry','重新发送这条请求',act(async()=>{if(!await confirmAction('重新发送？','将在当前对话重新发送这条失败的请求（不会新建对话，也不会撤销此前已保存的结果）。','重新发送'))return;rememberTask(await command({type:'task.retry',taskId:failed.id,confirm:true}));await refreshTasks();}))):null;
   pane.queue.replaceChildren(...[error,...entries,hasPaused?el('div',{class:'queue-resume'},btn('继续发送队列',act(async()=>{await command({type:'queue.resume',sessionId:id});await refreshTasks();}),'subtle')):null].filter(Boolean));
-  const finalized=s.role==='teacher'&&(reports.get(s.courseId)??[]).some(r=>r.teacherId===id);
   if(pane.reportAction){pane.reportAction.textContent=finalized?'查看报告':'结束并提交报告';pane.reportAction.disabled=!finalized&&list.some(t=>t.command.type==='session.finish'&&moving(t));}
-  pane.queue.hidden=!pane.queue.childNodes.length;pane.stop.hidden=!running;const isDisabled=s.status==='closed'||finalized;pane.setDisabled?.(isDisabled,isDisabled?(finalized?'本次报告已提交；可从路线图打开新的教学。':'该会话已结束。'):undefined);pane.submit.disabled=isDisabled||pane.submit.dataset.sending==='true';
+  pane.queue.hidden=!pane.queue.childNodes.length;pane.stop.hidden=!running;const isDisabled=locked;pane.setDisabled?.(isDisabled,isDisabled?(finalized?'本次报告已提交；可从路线图打开新的教学。':'该会话已结束。'):undefined);pane.submit.disabled=isDisabled||pane.submit.dataset.sending==='true';
 }
 function editQueued(t){const input=el('textarea',{rows:4,value:t.command.text,'aria-label':'待发消息文本'});const dlg=modal('编辑待发消息',field('消息',input),[btn('保存',act(async()=>{await command({type:'queue.edit',taskId:t.id,expectedRevision:t.revision,text:input.value});dlg.close();await refreshTasks();}),'primary')]);}
 function sessionCards(s){
@@ -1383,6 +1601,14 @@ function receive(event,replay=false){
     const previous=partials.get(id);
     partials.set(id,{...(previous?.runId===event.runId?previous:{}),runId:event.runId,text:event.text,trace:event.trace,done:true,activeTool:null,thinkingEndedAt:previous?.thinkingEndedAt||Date.now()});
   }
+  if(event.type==='exercise.created'||event.type==='exercise.updated'){
+    if(event.exercise&&id){
+      if(event.exercise.status!=='pending')exerciseDrafts.delete(event.exercise.id);
+      if(upsertLocalExercise(id,event.exercise)){if(!replay)updateConversation(id);}
+      else if(!replay)void loadConversation(id).catch(()=>{});
+    }
+    return;
+  }
   if(event.type==='run.failed'){const p=partials.get(id);if(p&&(!event.runId||p.runId===event.runId))partials.delete(id);}
   if(event.type==='run.completed'){const p=partials.get(id);if(p){p.done=true;p.activeTool=null;}}
   if(replay)return;
@@ -1395,7 +1621,7 @@ function receive(event,replay=false){
 async function refreshVisible(){await Promise.allSettled([...new Set([activeSession()?.id,sideSession()?.id].filter(Boolean))].map(loadConversation));}
 async function connect(token){
   controller?.abort();setToken(token);const state=await query({type:'backend.state',after:0});const saved=read(key,null);
-  if(instance!==state.instanceId){paneCleanups.main?.();paneCleanups.side?.();paneCleanups.main=paneCleanups.side=null;ui=saved?.instance===state.instanceId?{...empty(),...saved.ui}:empty();normalizeSideTabs();instance=state.instanceId;sequence=0;tasks.clear();partials.clear();histories.clear();panes.clear();renderedIds.main=null;renderedIds.side=null;}
+  if(instance!==state.instanceId){paneCleanups.main?.();paneCleanups.side?.();paneCleanups.main=paneCleanups.side=null;ui=saved?.instance===state.instanceId?{...empty(),...saved.ui}:empty();normalizeSideTabs();instance=state.instanceId;sequence=0;tasks.clear();partials.clear();histories.clear();exerciseDrafts.clear();panes.clear();renderedIds.main=null;renderedIds.side=null;}
   for(const task of state.tasks)rememberTask(task);for(const event of state.events)receive(event,true);sequence=state.sequence;
   setConnection(true);sessionStorage.setItem('teacher-local-token',token);settings=await query({type:'settings.get'});applyTheme(settings.theme,settings.themeStyle);syncPermissionButtons();
   await refreshCatalog();renderAll(true);await refreshVisible();app.setAttribute('aria-busy','false');save();

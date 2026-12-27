@@ -46,6 +46,7 @@ export interface WebTools {
 export interface RuntimeBindings {
   readLearningProcess?(nodeId:string):unknown;
   suggestFinish?():unknown;
+  presentExercise?(input: unknown, runId?: string): unknown;
   plan?(input: unknown): Promise<unknown>;
   propose?(input: unknown): Promise<unknown>;
   readFile?(path: string): Promise<{text:string;path:string}>;
@@ -57,7 +58,9 @@ export interface RuntimeBindings {
   readMainContext?(): { goal: string; depth: string; nodes: Array<{ title: string } & NodeStatusView> };
 }
 export interface RuntimeOpenOptions { reference?: RuntimeReference; bindings?: RuntimeBindings; allowEmpty?: boolean; cloneFrom?: string; readFile?: RuntimeBindings['readFile']; listFiles?: RuntimeBindings['listFiles']; documents?: DocumentTools; web?: WebTools }
-export type RuntimeSendOptions = { mode: 'finish' } | { mode: 'review'; context: ReportReviewContext };
+export type RuntimeSendOptions = { runId?: string } & (
+  { mode?: undefined } | { mode: 'finish' } | { mode: 'review'; context: ReportReviewContext }
+);
 export interface OriginalMessage { role: 'user' | 'assistant' | 'other'; text: string }
 export interface LearningCoordinator {
   register(session: StoredSession): void;
