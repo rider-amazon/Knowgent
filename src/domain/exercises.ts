@@ -15,7 +15,6 @@ export const ExerciseOptionSchema = Type.Object({
 export const ExerciseBlankSchema = Type.Object({
   id: Type.String({ minLength: 1, maxLength: 40, pattern: idPattern }),
   label: Type.String({ minLength: 1, maxLength: 200, pattern: requiredText }),
-  placeholder: Type.Optional(Type.String({ minLength: 1, maxLength: 120, pattern: requiredText })),
 }, { additionalProperties: false });
 
 export const PresentExerciseSchema = Type.Object({

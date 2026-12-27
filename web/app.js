@@ -10,7 +10,7 @@ const store=(key,value)=>{try{localStorage.setItem(key,JSON.stringify(value));}c
 const key='teacher-workbench-v1';
 const empty=()=>({course:null,nav:'chat',tabs:[{id:'slot-0',type:'session',sessionId:null}],active:'slot-0',slot:'slot-0',side:[],sideActive:null,sideOpen:false,leftOpen:true,narrowLeft:false,narrowSide:false,width:270,sideWidth:350,sideMode:'normal',...read('teacher-side-layout',{}),sent:{},drafts:{},collapsed:{},sources:{}});
 let ui=empty(),instance=null,sequence=0,controller,connected=false,settings,streaming,refreshTimer;
-const courses=new Map(),sessions=new Map(),histories=new Map(),tasks=new Map(),partials=new Map(),courseRoutes=new Map(),routeHistories=new Map(),reports=new Map(),detailsVersion=new Map(),exerciseDrafts=new Map();
+const courses=new Map(),sessions=new Map(),histories=new Map(),tasks=new Map(),partials=new Map(),courseRoutes=new Map(),routeHistories=new Map(),reports=new Map(),detailsVersion=new Map(),exerciseDrafts=new Map(),exerciseDockState=new Map();
 const panes=new Map();const paneCleanups={main:null,side:null},renderedIds={main:null,side:null};let navVersion=0,refreshChain=Promise.resolve();
 let settingsTaskView;
 const narrow=matchMedia('(max-width: 1000px)');
@@ -816,7 +816,8 @@ function conversation(s,side=false){
   const conceptBar=el('div',{class:'chat-concepts',hidden:true});
   const turnRail=el('nav',{class:'turn-rail',hidden:true,'aria-label':'本对话轮次导航'});
   const transcriptStage=el('div',{class:'transcript-stage'},turnRail,transcript);
-  const root=el('section',{class:'conversation','aria-label':side?'侧聊会话':'正式会话'},el('header',{class:'chat-head'},info,tools.childNodes.length?tools:null),conceptBar,transcriptStage,el('div',{class:'compose-area'},queue,compose),dropOverlay);
+  const exerciseDock=el('div',{class:'exercise-dock',hidden:true,'aria-label':'交互题卡'});
+  const root=el('section',{class:'conversation','aria-label':side?'侧聊会话':'正式会话'},el('header',{class:'chat-head'},info,tools.childNodes.length?tools:null),conceptBar,transcriptStage,el('div',{class:'compose-area'},exerciseDock,queue,compose),dropOverlay);
   let turnPreview=null;
   const hideTurnPreview=()=>{turnPreview?.remove();turnPreview=null;};
   const plainPreview=(raw,max=140)=>String(raw??'').replace(/```[\s\S]*?```/g,' [代码] ').replace(/[#>*_`~\[\]()]/g,' ').replace(/\s+/g,' ').trim().slice(0,max);
@@ -931,7 +932,7 @@ function conversation(s,side=false){
     input.classList.toggle('disabled',editorDisabled);
     input.setAttribute('data-placeholder',placeholder||defaultPlaceholder);
   };
-  panes.set(s.id,{root,side,conceptBar,messages,transcript,queue,input,setDisabled,submit,stop,compose,reportAction,permBtn,updateContextRing,updateTurnRail,restoreScroll,paneState});attachments();updateConversation(s.id,true);return root;
+  panes.set(s.id,{root,side,conceptBar,messages,transcript,exerciseDock,queue,input,setDisabled,submit,stop,compose,reportAction,permBtn,updateContextRing,updateTurnRail,restoreScroll,paneState});attachments();updateConversation(s.id,true);return root;
 }
 function rememberTask(task){if(!task?.id)return;const previous=tasks.get(task.id);if(!previous||task.revision>=previous.revision)tasks.set(task.id,task);}
 function messageCopyBar(text,role){
@@ -954,6 +955,27 @@ function exerciseDraftFor(record){
   if(!d){d={selected:new Set(),blanks:{},rationale:'',skipOpen:false,skipNote:'',submitting:false};exerciseDrafts.set(record.id,d);}
   return d;
 }
+function dockStateFor(sessionId,list){
+  let st=exerciseDockState.get(sessionId);
+  if(!st){
+    const pending=list.filter(x=>x.status==='pending').at(-1);
+    st={activeId:pending?.id??list.at(-1)?.id??null,collapsed:!pending,seenIds:new Set(list.map(x=>x.id))};
+    exerciseDockState.set(sessionId,st);
+    return st;
+  }
+  const newlyAdded=list.filter(x=>!st.seenIds.has(x.id));
+  for(const item of newlyAdded)st.seenIds.add(item.id);
+  if(newlyAdded.length){
+    const latest=newlyAdded.at(-1);
+    st.activeId=latest.id;
+    if(latest.status==='pending')st.collapsed=false;
+  }
+  if(!list.some(x=>x.id===st.activeId)){
+    const pending=list.filter(x=>x.status==='pending').at(-1);
+    st.activeId=pending?.id??list.at(-1)?.id??null;
+  }
+  return st;
+}
 function upsertLocalExercise(sessionId,record){
   const h=histories.get(sessionId);
   if(!h||!record?.id)return false;
@@ -964,14 +986,90 @@ function upsertLocalExercise(sessionId,record){
   h.exercises=list;
   return true;
 }
-function renderExerciseCard(record,s,locked){
+function exercisePromptSummary(prompt){
+  return String(prompt??'').replace(/```[\s\S]*?```/g,' [代码] ').replace(/\$\$[\s\S]*?\$\$/g,' [公式] ').replace(/\$[^$\n]+\$/g,m=>m.slice(1,-1)).replace(/[#>*_`~]/g,' ').replace(/\s+/g,' ').trim().slice(0,60);
+}
+function locateExerciseMessage(pane,runId){
+  if(!pane?.messages||!runId)return false;
+  const target=pane.messages.querySelector(`.message.assistant[data-run-id="${CSS.escape(runId)}"]`);
+  if(!target)return false;
+  target.scrollIntoView({behavior:'smooth',block:'center'});
+  target.classList.remove('msg-locate-flash');
+  void target.offsetWidth;
+  target.classList.add('msg-locate-flash');
+  setTimeout(()=>target.classList.remove('msg-locate-flash'),1400);
+  return true;
+}
+function renderExerciseDock(pane,s,list,locked){
+  const dock=pane.exerciseDock;if(!dock)return;
+  if(!list.length){dock.hidden=true;dock.replaceChildren();return;}
+  dock.hidden=false;
+  const activeEl=document.activeElement;
+  const focusedField=activeEl&&dock.contains(activeEl)?activeEl.getAttribute?.('data-exercise-field'):null;
+  const focusSel=focusedField&&'selectionStart' in activeEl?{start:activeEl.selectionStart,end:activeEl.selectionEnd}:null;
+  const st=dockStateFor(s.id,list);
+  const currentIdx=Math.max(0,list.findIndex(x=>x.id===st.activeId));
+  const record=list[currentIdx]??list[0];
+  st.activeId=record.id;
+  const total=list.length;
+  const go=delta=>{
+    const nextIdx=(currentIdx+delta+total)%total;
+    st.activeId=list[nextIdx].id;
+    renderExerciseDock(pane,s,list,locked);
+  };
+  const jumpTo=idx=>{
+    st.activeId=list[idx].id;
+    renderExerciseDock(pane,s,list,locked);
+  };
+  const toggleCollapse=()=>{
+    st.collapsed=!st.collapsed;
+    renderExerciseDock(pane,s,list,locked);
+  };
+  const canLocate=Boolean(record.runId&&pane.messages.querySelector(`.message.assistant[data-run-id="${CSS.escape(record.runId)}"]`));
+  const locateBtn=canLocate?el('button',{type:'button',class:'exercise-head-btn',title:'定位该题对应的老师讲解',onclick:e=>{e.stopPropagation();locateExerciseMessage(pane,record.runId);}},icon('focus',13),el('span',{},'定位')):null;
+  const navControls=total>1?el('div',{class:'exercise-nav'},
+    el('button',{type:'button',class:'exercise-nav-btn prev',title:'上一题','aria-label':'上一题',onclick:e=>{e.stopPropagation();go(-1);}},icon('right',13)),
+    el('span',{class:'exercise-counter'},`${currentIdx+1} / ${total}`),
+    el('button',{type:'button',class:'exercise-nav-btn',title:'下一题','aria-label':'下一题',onclick:e=>{e.stopPropagation();go(1);}},icon('right',13))
+  ):null;
+
+  if(st.collapsed){
+    const pendingCount=list.filter(x=>x.status==='pending').length;
+    const summaryText=exercisePromptSummary(record.exercise.prompt);
+    const bar=el('div',{class:`exercise-dock-bar ${record.status}`,onclick:toggleCollapse},
+      navControls,
+      el('span',{class:'exercise-kind'},exerciseKindText[record.exercise.kind]??'交互题'),
+      el('span',{class:'exercise-bar-summary'},summaryText),
+      badge(pendingCount>0&&record.status!=='pending'?`${pendingCount} 题待答`:(exerciseStatusText[record.status]??record.status),record.status==='submitted'?'accent':pendingCount>0?'warn':''),
+      el('div',{class:'exercise-head-actions'},
+        locateBtn,
+        el('button',{type:'button',class:'exercise-head-btn expand',title:'展开题卡',onclick:e=>{e.stopPropagation();toggleCollapse();}},el('span',{},'展开'),icon('down',13))
+      )
+    );
+    dock.replaceChildren(bar);
+    return;
+  }
+
   const ex=record.exercise,pending=record.status==='pending',interactive=pending&&!locked;
   const draft=pending?exerciseDraftFor(record):null;
   const sub=record.submission;
-  const statusBadge=badge(exerciseStatusText[record.status]??record.status,record.status==='submitted'?'accent':'');
+  const dots=total>1&&total<=12?el('div',{class:'exercise-dots',role:'tablist','aria-label':'切换题目'},...list.map((item,i)=>el('button',{
+    type:'button',role:'tab','aria-selected':String(i===currentIdx),
+    class:`exercise-dot ${item.status}${i===currentIdx?' active':''}`,
+    title:`第 ${i+1} 题 · ${exerciseKindText[item.exercise.kind]??'交互题'}（${exerciseStatusText[item.status]??item.status}）`,
+    onclick:()=>jumpTo(i)
+  }))):null;
   const head=el('div',{class:'exercise-head'},
-    el('span',{class:'exercise-kind'},exerciseKindText[ex.kind]??'交互题'),
-    statusBadge
+    el('div',{class:'exercise-head-left'},
+      navControls,
+      el('span',{class:'exercise-kind'},exerciseKindText[ex.kind]??'交互题'),
+      badge(exerciseStatusText[record.status]??record.status,record.status==='submitted'?'accent':''),
+      dots
+    ),
+    el('div',{class:'exercise-head-actions'},
+      locateBtn,
+      el('button',{type:'button',class:'exercise-head-btn',title:'收起题卡',onclick:toggleCollapse},el('span',{},'收起'),icon('down',13))
+    )
   );
   const promptEl=el('div',{class:'exercise-prompt'},markdown(ex.prompt));
   const body=el('div',{class:'exercise-body'});
@@ -1005,6 +1103,10 @@ function renderExerciseCard(record,s,locked){
       const res=await command(payload);
       exerciseDrafts.delete(record.id);
       if(res?.exercise)upsertLocalExercise(s.id,res.exercise);
+      const updatedList=Array.isArray(histories.get(s.id)?.exercises)?histories.get(s.id).exercises:[];
+      const nextPending=updatedList.find(x=>x.status==='pending');
+      if(nextPending){st.activeId=nextPending.id;st.collapsed=false;}
+      else{st.collapsed=true;}
       if(res?.task)rememberTask(res.task);
       updateConversation(s.id,true);
       await refreshTasks();
@@ -1025,7 +1127,6 @@ function renderExerciseCard(record,s,locked){
       if(interactive){
         const inp=el('input',{
           type:'text',class:'exercise-blank-input',value:val,
-          placeholder:b.placeholder||'输入答案',
           'data-exercise-field':`${record.id}:blank:${b.id}`,
           'aria-label':b.label,
           oninput:e=>{draft.blanks[b.id]=e.target.value;syncActions();},
@@ -1047,7 +1148,9 @@ function renderExerciseCard(record,s,locked){
     }
     body.append(grid);
   }else{
-    const list=el('div',{class:'exercise-options',role:ex.kind==='single_choice'?'radiogroup':'group','aria-label':exerciseKindText[ex.kind]});
+    const opts=ex.options??[];
+    const compactOpts=opts.length>=3&&opts.length<=4&&opts.every(o=>!o.text.includes('\n')&&!o.text.includes('```')&&o.text.length<=28);
+    const listEl=el('div',{class:`exercise-options${compactOpts?' two-col':''}`,role:ex.kind==='single_choice'?'radiogroup':'group','aria-label':exerciseKindText[ex.kind]});
     const chosenSet=pending?draft.selected:new Set(sub?.selectedOptionIds??[]);
     const optionButtons=[];
     const refreshSelection=()=>{
@@ -1058,7 +1161,7 @@ function renderExerciseCard(record,s,locked){
       }
       syncActions();
     };
-    for(const opt of ex.options??[]){
+    for(const opt of opts){
       const on=chosenSet.has(opt.id);
       const marker=el('span',{class:`exercise-opt-key${ex.kind==='multi_choice'?' multi':''}`},opt.id);
       const text=el('div',{class:'exercise-opt-text'},markdown(opt.text));
@@ -1076,12 +1179,12 @@ function renderExerciseCard(record,s,locked){
           }
         },marker,text);
         optionButtons.push({id:opt.id,node:optBtn});
-        list.append(optBtn);
+        listEl.append(optBtn);
       }else{
-        list.append(el('div',{class:`exercise-option readonly${on?' selected':' muted-opt'}`},marker,text));
+        listEl.append(el('div',{class:`exercise-option readonly${on?' selected':' muted-opt'}`},marker,text));
       }
     }
-    body.append(list);
+    body.append(listEl);
   }
 
   let rationaleInput=null;
@@ -1128,7 +1231,12 @@ function renderExerciseCard(record,s,locked){
     foot=el('div',{class:'exercise-foot-wrap'},skipBox,el('div',{class:'exercise-foot'},skipToggle,submitBtn));
   }
 
-  return el('section',{class:`exercise-card ${record.status}`,'data-exercise-id':record.id,'aria-label':`${exerciseKindText[ex.kind]??'交互题'} · ${exerciseStatusText[record.status]??record.status}`},head,promptEl,body,foot);
+  const scrollArea=el('div',{class:'exercise-scroll'},promptEl,body);
+  dock.replaceChildren(el('section',{class:`exercise-card ${record.status}`,'data-exercise-id':record.id,'aria-label':`${exerciseKindText[ex.kind]??'交互题'} · ${exerciseStatusText[record.status]??record.status}`},head,scrollArea,foot));
+  if(focusedField){
+    const restored=dock.querySelector(`[data-exercise-field="${CSS.escape(focusedField)}"]`);
+    if(restored){restored.focus({preventScroll:true});if(focusSel&&typeof restored.setSelectionRange==='function'){try{restored.setSelectionRange(focusSel.start,focusSel.end);}catch{}}}
+  }
 }
 function updateConversation(id,scrollToEnd=false){
   const pane=panes.get(id),s=sessions.get(id);if(!pane||!s)return;
@@ -1151,19 +1259,9 @@ function updateConversation(id,scrollToEnd=false){
   const atEnd=pane.transcript.isConnected&&pane.transcript.clientHeight>0
     ? (pane.transcript.scrollHeight-pane.transcript.scrollTop-pane.transcript.clientHeight<100)
     : (pane.paneState?.wasAtEnd??true);
-  const activeEl=document.activeElement;
-  const focusedField=activeEl&&pane.messages.contains(activeEl)?activeEl.getAttribute?.('data-exercise-field'):null;
-  const focusSel=focusedField&&'selectionStart' in activeEl?{start:activeEl.selectionStart,end:activeEl.selectionEnd}:null;
   const finalized=s.role==='teacher'&&(reports.get(s.courseId)??[]).some(r=>r.teacherId===id);
   const locked=s.status==='closed'||finalized;
   const sessionExercises=Array.isArray(history?.exercises)?history.exercises:[];
-  const exercisesByRun=new Map();
-  for(const ex of sessionExercises){
-    const key=ex.runId||'';
-    if(!exercisesByRun.has(key))exercisesByRun.set(key,[]);
-    exercisesByRun.get(key).push(ex);
-  }
-  const placedExercises=new Set();
   const rendered=[];
   const turns=[];
   const prevCount=pane.seenCount;
@@ -1171,15 +1269,8 @@ function updateConversation(id,scrollToEnd=false){
   for(const [index,msg] of stored.entries()){
     const fresh=typeof prevCount==='number'&&index>=prevCount;
     const traceEl=msg.role==='assistant'&&msg.trace?messageTrace({...msg.trace,runId:msg.runId||msg.id}):null;
-    const article=el('article',{class:`message ${msg.role}${fresh?' msg-enter':''}`},el('div',{class:'message-label'},msg.role==='user'?'你':roleText[s.role],msg.incomplete?badge('未完成','warn'):null),traceEl,markdown(msg.text),messageCopyBar(msg.text,msg.role));
+    const article=el('article',{class:`message ${msg.role}${fresh?' msg-enter':''}`,...(msg.runId?{'data-run-id':msg.runId}:{})},el('div',{class:'message-label'},msg.role==='user'?'你':roleText[s.role],msg.incomplete?badge('未完成','warn'):null),traceEl,markdown(msg.text),messageCopyBar(msg.text,msg.role));
     rendered.push(article);
-    if(msg.role==='assistant'&&msg.runId&&exercisesByRun.has(msg.runId)){
-      for(const ex of exercisesByRun.get(msg.runId)){
-        if(placedExercises.has(ex.id))continue;
-        placedExercises.add(ex.id);
-        rendered.push(renderExerciseCard(ex,s,locked));
-      }
-    }
     if(msg.role==='user'){
       turns.push({el:article,prompt:msg.text,reply:'',createdAt:msg.createdAt});
     }else if(msg.role==='assistant'){
@@ -1194,29 +1285,14 @@ function updateConversation(id,scrollToEnd=false){
     const liveFresh=pane.liveRunId!==partial.runId;pane.liveRunId=partial.runId;
     const liveTrace=messageTrace(partial.trace,partial);
     const liveBody=partial.text?markdown(partial.text):(!liveTrace?el('div',{class:'thinking-row'},el('i',{class:'breathe-dot','aria-hidden':'true'}),el('span',{class:'shimmer-text'},'正在准备回复…')):null);
-    const liveArticle=el('article',{class:`message assistant live${liveFresh?' msg-enter':''}`},el('div',{class:'message-label'},roleText[s.role],badge(partial.done?'同步中':'生成中','accent')),liveTrace,liveBody);
+    const liveArticle=el('article',{class:`message assistant live${liveFresh?' msg-enter':''}`,...(partial.runId?{'data-run-id':partial.runId}:{})},el('div',{class:'message-label'},roleText[s.role],badge(partial.done?'同步中':'生成中','accent')),liveTrace,liveBody);
     rendered.push(liveArticle);
-    if(partial.runId&&exercisesByRun.has(partial.runId)){
-      for(const ex of exercisesByRun.get(partial.runId)){
-        if(placedExercises.has(ex.id))continue;
-        placedExercises.add(ex.id);
-        rendered.push(renderExerciseCard(ex,s,locked));
-      }
-    }
     const lastTurn=turns.at(-1);
     if(lastTurn&&!lastTurn.reply&&partial.text)lastTurn.reply=partial.text;
   }else if(!partial){pane.liveRunId=null;}
-  for(const ex of sessionExercises){
-    if(placedExercises.has(ex.id))continue;
-    placedExercises.add(ex.id);
-    rendered.push(renderExerciseCard(ex,s,locked));
-  }
   if(!rendered.length)rendered.push(el('div',{class:'conversation-empty'},icon(s.role==='main'?'logo':s.role==='side'?'branch':'file',27),el('h3',{},s.role==='main'?'你想学些什么？':s.role==='side'?'开始侧聊':'开始这个节点'),el('p',{class:'muted'},s.role==='main'?'告诉主教学你想学什么、已有基础，以及希望达到的程度。':s.role==='side'?'从来源会话的上下文继续讨论。':'提出问题或发送练习答案；完成后由你明确提交。')));
   pane.messages.replaceChildren(...rendered,...sessionCards(s));
-  if(focusedField){
-    const restored=pane.messages.querySelector(`[data-exercise-field="${CSS.escape(focusedField)}"]`);
-    if(restored){restored.focus({preventScroll:true});if(focusSel&&typeof restored.setSelectionRange==='function'){try{restored.setSelectionRange(focusSel.start,focusSel.end);}catch{}}}
-  }
+  renderExerciseDock(pane,s,sessionExercises,locked);
   pane.updateTurnRail?.(turns);
   if(atEnd||scrollToEnd){
     if(pane.paneState)pane.paneState.wasAtEnd=true;
@@ -1621,7 +1697,7 @@ function receive(event,replay=false){
 async function refreshVisible(){await Promise.allSettled([...new Set([activeSession()?.id,sideSession()?.id].filter(Boolean))].map(loadConversation));}
 async function connect(token){
   controller?.abort();setToken(token);const state=await query({type:'backend.state',after:0});const saved=read(key,null);
-  if(instance!==state.instanceId){paneCleanups.main?.();paneCleanups.side?.();paneCleanups.main=paneCleanups.side=null;ui=saved?.instance===state.instanceId?{...empty(),...saved.ui}:empty();normalizeSideTabs();instance=state.instanceId;sequence=0;tasks.clear();partials.clear();histories.clear();exerciseDrafts.clear();panes.clear();renderedIds.main=null;renderedIds.side=null;}
+  if(instance!==state.instanceId){paneCleanups.main?.();paneCleanups.side?.();paneCleanups.main=paneCleanups.side=null;ui=saved?.instance===state.instanceId?{...empty(),...saved.ui}:empty();normalizeSideTabs();instance=state.instanceId;sequence=0;tasks.clear();partials.clear();histories.clear();exerciseDrafts.clear();exerciseDockState.clear();panes.clear();renderedIds.main=null;renderedIds.side=null;}
   for(const task of state.tasks)rememberTask(task);for(const event of state.events)receive(event,true);sequence=state.sequence;
   setConnection(true);sessionStorage.setItem('teacher-local-token',token);settings=await query({type:'settings.get'});applyTheme(settings.theme,settings.themeStyle);syncPermissionButtons();
   await refreshCatalog();renderAll(true);await refreshVisible();app.setAttribute('aria-busy','false');save();

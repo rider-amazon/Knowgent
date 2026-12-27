@@ -80,6 +80,8 @@ export class TeachingBackend {
       presentExercise: (input, runId) => {
         const s = this.session(id);
         if (s.view.role !== 'teacher') throw new ApplicationError('FORBIDDEN', '仅教师会话可出示交互题卡。');
+        const pending = this.exercises(id).find(item => item.status === 'pending');
+        if (pending) throw new ApplicationError('CONFLICT', `当前会话还有未作答且未跳过的交互题卡（ID: ${pending.id}），请先回应学生疑问或等待学生作答/跳过，不要连续出示新题。`);
         const exercise = validateExerciseSpec(input);
         const record: ExerciseRecord = {
           id: randomUUID(), sessionId: id, courseId: s.view.courseId, runId,

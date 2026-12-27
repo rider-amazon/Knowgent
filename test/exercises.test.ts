@@ -24,7 +24,7 @@ const single: PresentExerciseInput = {
 const multi: PresentExerciseInput = { ...single, kind: 'multi_choice', prompt: '哪些是正确结论？' };
 const fill: PresentExerciseInput = {
   kind: 'fill_blank', prompt: '分别填入循环次数和累加结果。',
-  blanks: [{ id: 'count', label: '循环次数' }, { id: 'total', label: '累加结果', placeholder: '请输入数值' }],
+  blanks: [{ id: 'count', label: '循环次数' }, { id: 'total', label: '累加结果' }],
 };
 function pending(exercise: PresentExerciseInput): ExerciseRecord {
   return { id: 'exercise', sessionId: 'teacher', courseId: 'course', status: 'pending', exercise, createdAt: '2026-12-27T00:00:00.000Z' };
@@ -46,6 +46,7 @@ describe('交互题题目与作答校验', () => {
     ['填空题带有选项', { ...fill, options: single.options }],
     ['填空题没有空位', { ...fill, blanks: [] }],
     ['空位 ID 重复', { ...fill, blanks: [fill.blanks![0], fill.blanks![0]] }],
+    ['空位包含提示文字', { ...fill, blanks: [{ id: 'count', label: '循环次数', placeholder: '不要剧透' }] }],
     ['空白题干', { ...single, prompt: ' \n ' }],
     ['携带答案字段', { ...single, correctOptionIds: ['B'] }],
     ['未知题型', { ...single, kind: 'essay' }],
@@ -191,15 +192,16 @@ describe('Teacher 题卡后端闭环', () => {
     expect(events.filter(e => e.type === 'tool.completed' && e.toolName === 'present_exercise').map(e => e.isError)).toEqual([false, true]);
     expect(events.some(e => e.type === 'message.delta' && e.runId === first.runId)).toBe(true);
 
-    provider.setResponses([toolResponse('present_exercise', fill), fauxAssistantMessage('可以试着填空。')]);
-    const secondRun = data<{ runId: string }>((await send('先解释一下 range。')).result);
-    const [, second] = await exercises(app, sessionId);
-    expect(second).toMatchObject({ status: 'pending', runId: secondRun.runId, exercise: fill });
+    // 旧题未作答/未跳过前，自由聊天不被阻塞，但禁止 Teacher 趁机再发新题
+    provider.setResponses([toolResponse('present_exercise', fill), fauxAssistantMessage('先解释 range(4) 表示 0,1,2,3。')]);
+    await send('先解释一下 range。');
+    expect(await exercises(app, sessionId)).toHaveLength(1);
+    expect(events.filter(e => e.type === 'tool.completed' && e.toolName === 'present_exercise').map(e => e.isError)).toEqual([false, true, true]);
     expect(await exercises(app, main.id)).toEqual([]);
     expect(await app.execute({ type: 'exercise.submit', sessionId: main.id, exerciseId: first.id, action: 'skip' }))
       .toMatchObject({ ok: false, error: { code: 'FORBIDDEN' } });
 
-    provider.setResponses([fauxAssistantMessage('收到你的答案。')]);
+    provider.setResponses([toolResponse('present_exercise', fill), fauxAssistantMessage('收到你的答案，再试一道填空。')]);
     const answerCommand = { type: 'exercise.submit', requestId: 'answer-1', sessionId, exerciseId: first.id, action: 'answer', selectedOptionIds: ['B'], rationale: '0 + 1 + 2 + 3 = 6' };
     const answer = data<{ exercise: ExerciseRecord; task: Task }>(await app.execute(answerCommand));
     expect(answer.exercise).toMatchObject({ status: 'submitted', submission: { action: 'answer', selectedOptionIds: ['B'] } });
@@ -207,6 +209,9 @@ describe('Teacher 题卡后端闭环', () => {
     await succeeded(app, answer.task);
     expect(data(await app.execute(answerCommand))).toEqual(answer);
     expect(await app.execute({ ...answerCommand, requestId: 'answer-again' })).toMatchObject({ ok: false, error: { code: 'CONFLICT' } });
+
+    const [, second] = await exercises(app, sessionId);
+    expect(second).toMatchObject({ status: 'pending', exercise: fill });
 
     provider.setResponses([fauxAssistantMessage('我们先拆解循环次数。')]);
     const skipped = data<{ exercise: ExerciseRecord; task: Task }>(await app.execute({ type: 'exercise.submit', sessionId, exerciseId: second.id, action: 'skip', note: '想先理解循环次数。' }));
