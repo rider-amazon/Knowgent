@@ -932,7 +932,7 @@ function conversation(s,side=false){
     input.classList.toggle('disabled',editorDisabled);
     input.setAttribute('data-placeholder',placeholder||defaultPlaceholder);
   };
-  panes.set(s.id,{root,side,conceptBar,messages,transcript,exerciseDock,queue,input,setDisabled,submit,stop,compose,reportAction,permBtn,updateContextRing,updateTurnRail,restoreScroll,paneState});attachments();updateConversation(s.id,true);return root;
+  panes.set(s.id,{root,side,conceptBar,messages,transcript,exerciseDock,queue,input,setDisabled,submit,stop,compose,reportAction,permBtn,updateContextRing,updateTurnRail,syncTurnHighlight,restoreScroll,paneState});attachments();updateConversation(s.id,true);return root;
 }
 function rememberTask(task){if(!task?.id)return;const previous=tasks.get(task.id);if(!previous||task.revision>=previous.revision)tasks.set(task.id,task);}
 function messageCopyBar(text,role){
@@ -1012,18 +1012,28 @@ function renderExerciseDock(pane,s,list,locked){
   const record=list[currentIdx]??list[0];
   st.activeId=record.id;
   const total=list.length;
+  const syncTranscriptAfterDock=()=>{
+    requestAnimationFrame(()=>{
+      if(!pane.transcript.isConnected)return;
+      if(pane.paneState?.wasAtEnd)pane.transcript.scrollTop=pane.transcript.scrollHeight;
+      pane.syncTurnHighlight?.();
+    });
+  };
   const go=delta=>{
     const nextIdx=(currentIdx+delta+total)%total;
     st.activeId=list[nextIdx].id;
     renderExerciseDock(pane,s,list,locked);
+    syncTranscriptAfterDock();
   };
   const jumpTo=idx=>{
     st.activeId=list[idx].id;
     renderExerciseDock(pane,s,list,locked);
+    syncTranscriptAfterDock();
   };
   const toggleCollapse=()=>{
     st.collapsed=!st.collapsed;
     renderExerciseDock(pane,s,list,locked);
+    syncTranscriptAfterDock();
   };
   const canLocate=Boolean(record.runId&&pane.messages.querySelector(`.message.assistant[data-run-id="${CSS.escape(record.runId)}"]`));
   const locateBtn=canLocate?el('button',{type:'button',class:'exercise-head-btn',title:'定位该题对应的老师讲解',onclick:e=>{e.stopPropagation();locateExerciseMessage(pane,record.runId);}},icon('focus',13),el('span',{},'定位')):null;
@@ -1108,6 +1118,7 @@ function renderExerciseDock(pane,s,list,locked){
       if(nextPending){st.activeId=nextPending.id;st.collapsed=false;}
       else{st.collapsed=true;}
       if(res?.task)rememberTask(res.task);
+      if(pane.paneState)pane.paneState.wasAtEnd=true;
       updateConversation(s.id,true);
       await refreshTasks();
     }catch(error){
