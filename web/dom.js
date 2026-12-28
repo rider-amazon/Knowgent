@@ -28,7 +28,10 @@ const richIcons={
 };
 const paths={
   plus:'M12 5v14M5 12h14',
-  close:'m6 6 12 12M18 6 6 18', more:'M5 12h1m5 0h1m5 0h1', down:'m6 9 6 6 6-6', right:'m9 6 6 6-6 6', up:'m6 12 6-6 6 6m-6-6v13',
+  close:'m6 6 12 12M18 6 6 18', more:'M5 12h1m5 0h1m5 0h1', down:'m6 9 6 6 6-6', chevronUp:'m18 15-6-6-6 6', right:'m9 6 6 6-6 6', up:'m6 12 6-6 6 6m-6-6v13',
+  expandBar:'M4 5h16M7 11l5 5 5-5M4 19h16',
+  popout:'M14 4h6v6M10 14 20 4M18 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h5',
+  dockIn:'M4 14h6v6M3 21l7-7M20 10h-6V4M21 3l-7 7',
   panel:'M3 4h18v16H3z M15 4v16', left:'M3 4h18v16H3z M9 4v16',
   stop:'M6 6h12v12H6z',
   check:'m5 12 4 4L19 6',
@@ -116,4 +119,78 @@ export function contextMenu(anchor,event,items){
     if(next!==null){e.preventDefault();controls[next].focus();}
   }
   document.addEventListener('pointerdown',outside,true);document.addEventListener('keydown',key,true);window.addEventListener('resize',close);document.addEventListener('scroll',scroll,true);dismissContextMenu=close;controls[0]?.focus();
+}
+
+const headerCollapseKey='knowgent-header-collapse-v1';
+function readHeaderCollapsed(){try{return JSON.parse(localStorage.getItem(headerCollapseKey))??{};}catch{return {};}}
+function writeHeaderCollapsed(next){try{localStorage.setItem(headerCollapseKey,JSON.stringify(next));}catch{}}
+export function isHeaderCollapsed(scope){return Boolean(readHeaderCollapsed()[scope]);}
+export function setHeaderCollapsed(scope,collapsed){const all=readHeaderCollapsed();all[scope]=Boolean(collapsed);writeHeaderCollapsed(all);}
+
+export function createHeaderFold(scope,onChange){
+  let collapsed=isHeaderCollapsed(scope),menuOpen=false,itemsBuilder=()=>[];
+  const stack=el('div',{class:'header-float-stack',hidden:true,role:'toolbar','aria-label':'快捷操作'});
+  const toggleBtn=el('button',{
+    type:'button',class:'icon-button header-float-trigger',
+    title:'展开快捷操作','aria-label':'展开快捷操作','aria-expanded':'false',
+    onclick:e=>{e.stopPropagation();setMenu(!menuOpen);}
+  },icon('down',16));
+  const dock=el('div',{class:'header-float-dock',hidden:!collapsed},toggleBtn,stack);
+
+  const outside=e=>{if(menuOpen&&!dock.contains(e.target))setMenu(false);};
+  const onKey=e=>{if(menuOpen&&e.key==='Escape'){e.stopPropagation();setMenu(false);toggleBtn.focus();}};
+  document.addEventListener('pointerdown',outside,true);
+  document.addEventListener('keydown',onKey,true);
+
+  function renderStack(){
+    const raw=itemsBuilder().filter(Boolean);
+    const nodes=raw.map(item=>{
+      if(item instanceof HTMLElement){
+        item.addEventListener('click',()=>setMenu(false));
+        return item;
+      }
+      const cls=`icon-button header-float-btn${item.emphasized?' emphasized':''}${item.active?' active':''}`;
+      return el('button',{
+        type:'button',class:cls,title:item.label,'aria-label':item.label,
+        disabled:Boolean(item.disabled),
+        ...(item.pressed!==undefined?{'aria-pressed':String(item.pressed)}:{}),
+        onclick:e=>{e.stopPropagation();setMenu(false);item.onclick?.(e);}
+      },item.node??icon(item.icon,16));
+    });
+    const expandAll=el('button',{
+      type:'button',class:'icon-button header-float-btn header-float-expand',
+      title:'展开完整顶栏','aria-label':'展开完整顶栏',
+      onclick:e=>{e.stopPropagation();setCollapsed(false);}
+    },icon('expandBar',16));
+    stack.replaceChildren(...nodes,nodes.length?el('div',{class:'header-float-sep','aria-hidden':'true'}):null,expandAll);
+  }
+  function setMenu(open){
+    menuOpen=Boolean(open)&&collapsed;
+    if(menuOpen)renderStack();
+    stack.hidden=!menuOpen;
+    dock.classList.toggle('open',menuOpen);
+    toggleBtn.setAttribute('aria-expanded',String(menuOpen));
+    toggleBtn.title=menuOpen?'收起快捷操作':'展开快捷操作';
+  }
+  function setCollapsed(next,silent=false){
+    collapsed=Boolean(next);
+    if(!silent)setHeaderCollapsed(scope,collapsed);
+    if(!collapsed)setMenu(false);
+    dock.hidden=!collapsed;
+    if(!silent)onChange?.(collapsed);
+  }
+  const collapseBtn=()=>el('button',{
+    type:'button',class:'icon-button header-collapse-btn',
+    title:'收起顶栏','aria-label':'收起顶栏',
+    onclick:e=>{e.stopPropagation();setCollapsed(true);}
+  },icon('chevronUp',16));
+  const refresh=builder=>{
+    if(builder)itemsBuilder=builder;
+    if(menuOpen)renderStack();
+  };
+  const dispose=()=>{
+    document.removeEventListener('pointerdown',outside,true);
+    document.removeEventListener('keydown',onKey,true);
+  };
+  return {dock,collapseBtn,refresh,setCollapsed,sync:next=>setCollapsed(next,true),isCollapsed:()=>collapsed,dispose};
 }

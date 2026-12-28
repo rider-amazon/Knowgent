@@ -1,5 +1,5 @@
 import { query } from './api.js';
-import { el, ib, icon } from './dom.js';
+import { el, ib, icon, createHeaderFold } from './dom.js';
 
 const NS = 'http://www.w3.org/2000/svg';
 const STATUS_META = {
@@ -540,6 +540,12 @@ export function knownSetView(container, tab, ctx) {
   const trackWrap = el('div', { class: 'ks-track-wrap' }, track);
   const legend = el('div', { class: 'ks-legend' });
   const filterBar = el('div', { class: 'ks-subbar' }, trackWrap, legend);
+  const headerFold = createHeaderFold('knownset', collapsed => {
+    header.hidden = collapsed;
+    filterBar.hidden = collapsed;
+  });
+  header.hidden = headerFold.isCollapsed();
+  filterBar.hidden = headerFold.isCollapsed();
   const stageWrap = el('div', { class: 'graph-stage ks-stage' });
   const svg = svgEl('svg', { class: 'ks-svg' });
   const defs = svgEl('defs');
@@ -579,7 +585,7 @@ export function knownSetView(container, tab, ctx) {
     ),
   );
 
-  container.replaceChildren(header, filterBar, stageWrap, footer);
+  container.replaceChildren(header, filterBar, headerFold.dock, stageWrap, footer);
 
   // Horizontal mouse drag-to-scroll & edge fade for the schematic node track
   let trackDragging = false, trackDragged = false, trackStartX = 0, trackStartScroll = 0;
@@ -736,8 +742,14 @@ export function knownSetView(container, tab, ctx) {
       el('div', { class: 'ks-controls tool-row' },
         mode === 'profile' ? buildUnseenLabelButton() : null,
         ib('retry', '刷新概念状态', () => void loadData()),
+        headerFold.collapseBtn(),
       ),
     );
+    headerFold.refresh(() => [
+      mode === 'profile' ? buildUnseenLabelButton() : null,
+      { icon: 'retry', label: '刷新概念状态', onclick: () => void loadData() },
+      { icon: 'focus', label: '适应视口', onclick: () => fitToView() },
+    ]);
   }
 
   function makeTrackNode(label, active, isRoot, onSelect) {
@@ -1046,6 +1058,7 @@ export function knownSetView(container, tab, ctx) {
 
   return () => {
     disposed = true;
+    headerFold.dispose();
     if (animId) cancelAnimationFrame(animId);
     window.removeEventListener('pointermove', onTrackMove);
     window.removeEventListener('pointerup', onTrackUp);

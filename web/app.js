@@ -1,6 +1,6 @@
 import { syncBrandTheme } from './brand.js';
 import { query,command,setToken,consumeEvents,selectWorkspaceFolder,uploadAttachments } from './api.js';
-import { el,icon,ib,btn,badge,field,modal,confirmAction,notice,act,contextMenu } from './dom.js';
+import { el,icon,ib,btn,badge,field,modal,confirmAction,notice,act,contextMenu,createHeaderFold } from './dom.js';
 import { markdown,messageTrace,bytes,pdfPreview,docxPreview,pptxPreview,conceptBadges } from './content.js';
 import { routeView,openProposalDecision } from './canvas.js';
 import { knownSetView } from './known-set-graph.js';
@@ -59,6 +59,7 @@ function renderShell(){
   }
   leftToggle.setAttribute('aria-expanded',String(showLeft));sideToggle.setAttribute('aria-expanded',String(showSide));
   sideExpand.hidden=!showSide;sideExpand.replaceChildren(icon(expanded?'restore':'focus'));
+  requestAnimationFrame(()=>{for(const p of panes.values())if(p.root?.isConnected)p.repositionFloat?.();});
 }
 function toggleLeft(){if(narrow.matches){ui.narrowLeft=!ui.narrowLeft;if(ui.narrowLeft)ui.narrowSide=false;}else ui.leftOpen=!ui.leftOpen;renderShell();save();}
 function toggleSide(){ui.sideMode='normal';if(narrow.matches){ui.narrowSide=!ui.narrowSide;if(ui.narrowSide)ui.narrowLeft=false;}else ui.sideOpen=!ui.sideOpen;renderSide();renderShell();save();}
@@ -407,7 +408,7 @@ function renderPane(container,tab,slot,force=false){
   if(tab?.type==='knownset'){paneCleanups[slot]=knownSetView(container,tab,{currentCourseId:ui.course,getCourses:()=>[...courses.values()].reverse()});return;}
   if(tab?.type==='file'){paneCleanups[slot]=renderPreview(container,tab);return;}
   const s=sessions.get(tab?.sessionId);
-  if(s){container.append(conversation(s,s.role==='side'));panes.get(s.id)?.restoreScroll?.();return;}
+  if(s){container.append(conversation(s,s.role==='side'));const p=panes.get(s.id);p?.restoreScroll?.();p?.repositionFloat?.();return;}
   if(slot==='side'){container.append(el('div',{class:'side-empty'},icon('branch',26),el('p',{},'将任意标签拖到顶栏右侧分屏显示，或从会话新建侧聊。')));return;}
   container.append(emptyState(connected?'开始一段新的学习':'连接本地教学工作台',connected?'新建教学，或从左侧打开已保存的会话。每项教学的路线、进度和侧聊都独立保留。':'使用启动终端显示的本进程令牌，连接本机教学服务。',[btn(connected?'新建教学':'连接后端',act(connected?createTeaching:showConnect),'primary')]));
 }
@@ -491,7 +492,21 @@ function conversation(s,side=false){
   const c=courses.get(s.courseId),messages=el('div',{class:'messages',role:'log','aria-label':'消息记录'}),transcript=el('div',{class:'transcript'},messages),compose=el('div',{class:'compose'}),queue=el('div',{class:'queue'}),attachmentRow=el('div',{class:'attachments'});
   const info=el('div',{class:'chat-heading'},el('div',{class:'chat-avatar'},icon(side?'branch':s.role==='main'?'chat':'file',20)),el('div',{class:'chat-heading-text'},el('h2',{},side?'侧边聊天':name(s)),el('p',{},side?`${c?.title??'教学'} · 来源：${(s.sourceDeleted?`${s.sourceDisplayName??'来源会话'} · 已删除`:name(sessions.get(s.sourceSessionId)))}`:`${c?.title??'教学'} · ${s.role==='teacher'?`路线 v${s.routeVersion}`:roleText[s.role]}`)));
   const reportAction=s.role==='teacher'?btn('结束并提交报告',act(()=>finish(s))):null;
-  const tools=el('div',{class:'tool-row'},!side&&ib('branch','从当前会话新建侧聊',act(async()=>openSide((await command({type:'session.open-side',sourceSessionId:s.id})).session))),reportAction,!side&&ib('graph','查看正式路线',()=>openRoute(s.courseId,'formal')));
+  const openSideAction=act(async()=>openSide((await command({type:'session.open-side',sourceSessionId:s.id})).session));
+  const openRouteAction=()=>openRoute(s.courseId,'formal');
+  let chatHead,paneRef;
+  const headerFold=createHeaderFold('chat',collapsed=>{
+    for(const p of panes.values())p.applyHeaderCollapsed?.(collapsed);
+  });
+  const tools=el('div',{class:'tool-row'},!side&&ib('branch','从当前会话新建侧聊',openSideAction),reportAction,!side&&ib('graph','查看正式路线',openRouteAction),headerFold.collapseBtn());
+  const refreshHeaderFold=()=>{
+    headerFold.refresh(()=>[
+      !side?{icon:'branch',label:'从当前会话新建侧聊',onclick:openSideAction}:null,
+      reportAction?{icon:'finish',label:reportAction.textContent||'结束并提交报告',disabled:reportAction.disabled,onclick:act(()=>finish(s))}:null,
+      !side?{icon:'graph',label:'查看正式路线',onclick:openRouteAction}:null,
+    ]);
+  };
+  refreshHeaderFold();
   const draft=ui.drafts[s.id]??={text:'',files:[],images:[]};
   if(!Array.isArray(draft.images))draft.images=[];
   const defaultPlaceholder='和Knowgent一起学习，@可提及，/可执行操作';
@@ -814,10 +829,12 @@ function conversation(s,side=false){
   };
   const dropOverlay=el('div',{class:'drop-overlay','aria-hidden':'true'},icon('clip',26),el('span',{},'松开以添加到当前对话'));
   const conceptBar=el('div',{class:'chat-concepts',hidden:true});
+  chatHead=el('header',{class:'chat-head'},info,tools);
+  chatHead.hidden=headerFold.isCollapsed();
   const turnRail=el('nav',{class:'turn-rail',hidden:true,'aria-label':'本对话轮次导航'});
   const transcriptStage=el('div',{class:'transcript-stage'},turnRail,transcript);
   const exerciseDock=el('div',{class:'exercise-dock',hidden:true,'aria-label':'交互题卡'});
-  const root=el('section',{class:'conversation','aria-label':side?'侧聊会话':'正式会话'},el('header',{class:'chat-head'},info,tools.childNodes.length?tools:null),conceptBar,transcriptStage,el('div',{class:'compose-area'},exerciseDock,queue,compose),dropOverlay);
+  const root=el('section',{class:'conversation','aria-label':side?'侧聊会话':'正式会话'},chatHead,conceptBar,headerFold.dock,transcriptStage,el('div',{class:'compose-area'},exerciseDock,queue,compose),dropOverlay);
   let turnPreview=null;
   const hideTurnPreview=()=>{turnPreview?.remove();turnPreview=null;};
   const plainPreview=(raw,max=140)=>String(raw??'').replace(/```[\s\S]*?```/g,' [代码] ').replace(/[#>*_`~\[\]()]/g,' ').replace(/\s+/g,' ').trim().slice(0,max);
@@ -932,7 +949,14 @@ function conversation(s,side=false){
     input.classList.toggle('disabled',editorDisabled);
     input.setAttribute('data-placeholder',placeholder||defaultPlaceholder);
   };
-  panes.set(s.id,{root,side,conceptBar,messages,transcript,exerciseDock,queue,input,setDisabled,submit,stop,compose,reportAction,permBtn,updateContextRing,updateTurnRail,syncTurnHighlight,restoreScroll,paneState});attachments();updateConversation(s.id,true);return root;
+  const applyHeaderCollapsed=collapsed=>{
+    headerFold.sync(collapsed);
+    chatHead.hidden=collapsed;
+    conceptBar.hidden=collapsed||!paneRef.hasConcepts;
+    requestAnimationFrame(()=>{if(transcript.isConnected)syncTurnHighlight();});
+  };
+  paneRef={root,side,chatHead,conceptBar,hasConcepts:false,headerFold,refreshHeaderFold,applyHeaderCollapsed,messages,transcript,exerciseDock,queue,input,setDisabled,submit,stop,compose,reportAction,permBtn,updateContextRing,updateTurnRail,syncTurnHighlight,restoreScroll,paneState,repositionFloat:()=>applyExerciseFloatBox(paneRef)};
+  panes.set(s.id,paneRef);attachments();updateConversation(s.id,true);return root;
 }
 function rememberTask(task){if(!task?.id)return;const previous=tasks.get(task.id);if(!previous||task.revision>=previous.revision)tasks.set(task.id,task);}
 function messageCopyBar(text,role){
@@ -950,6 +974,164 @@ function messageCopyBar(text,role){
 }
 const exerciseKindText={single_choice:'单选题',multi_choice:'多选题',fill_blank:'填空题'};
 const exerciseStatusText={pending:'待作答',submitted:'已作答',skipped:'已跳过'};
+const exerciseFloatKey='knowgent-exercise-float-v1';
+function readExerciseFloat(){
+  const saved=read(exerciseFloatKey,null);
+  return {
+    floating:Boolean(saved?.floating),
+    x:Number.isFinite(saved?.x)?saved.x:null,
+    y:Number.isFinite(saved?.y)?saved.y:null,
+    width:Number.isFinite(saved?.width)?saved.width:null,
+    height:Number.isFinite(saved?.height)?saved.height:null,
+  };
+}
+let exerciseFloat=readExerciseFloat();
+function saveExerciseFloat(){store(exerciseFloatKey,exerciseFloat);}
+function computeExerciseFloatRect(pane,collapsed){
+  const vw=window.innerWidth,vh=window.innerHeight;
+  const minW=340,maxW=Math.max(minW,Math.min(760,vw-24));
+  const paneRect=pane?.root?.isConnected?pane.root.getBoundingClientRect():{left:0,right:vw,top:44,width:vw,height:vh-44};
+  const rightGap=paneRect.right-(paneRect.left+paneRect.width/2+340);
+  const autoW=Math.round(Math.max(360,Math.min(440,rightGap>340?rightGap-24:400,maxW)));
+  const width=Math.round(Math.max(minW,Math.min(maxW,exerciseFloat.width??autoW)));
+  const minH=220,maxH=Math.max(minH,vh-68);
+  const height=!collapsed&&exerciseFloat.height!=null?Math.round(Math.max(minH,Math.min(maxH,exerciseFloat.height))):null;
+  const estH=collapsed?44:(height??Math.min(460,Math.round(vh*0.62)));
+  const defaultX=Math.round(paneRect.right-width-18);
+  const defaultY=Math.round(Math.max(paneRect.top+60,56));
+  const x=Math.round(Math.max(8,Math.min(vw-width-8,exerciseFloat.x??defaultX)));
+  const y=Math.round(Math.max(48,Math.min(vh-Math.min(estH,120)-8,exerciseFloat.y??defaultY)));
+  return {x,y,width,height,minW,maxW,minH,maxH};
+}
+function applyExerciseFloatBox(pane){
+  const dock=pane?.exerciseDock;
+  if(!dock||dock.hidden)return;
+  const floating=Boolean(exerciseFloat.floating);
+  const collapsed=Boolean(dock.querySelector('.exercise-dock-bar'));
+  dock.classList.toggle('is-floating',floating);
+  const card=dock.querySelector('.exercise-card');
+  if(!floating){
+    dock.style.left='';dock.style.top='';dock.style.width='';
+    if(card){card.style.height='';card.classList.remove('has-custom-height');}
+    return;
+  }
+  const rect=computeExerciseFloatRect(pane,collapsed);
+  dock.style.left=`${rect.x}px`;
+  dock.style.top=`${rect.y}px`;
+  dock.style.width=`${rect.width}px`;
+  if(card){
+    if(rect.height!=null){card.style.height=`${rect.height}px`;card.classList.add('has-custom-height');}
+    else{card.style.height='';card.classList.remove('has-custom-height');}
+  }
+}
+window.addEventListener('resize',()=>{
+  for(const p of panes.values())if(p.root?.isConnected)applyExerciseFloatBox(p);
+});
+function bindExerciseDrag(handle,dock,pane,onAfterDrag){
+  if(!handle)return;
+  handle.addEventListener('pointerdown',e=>{
+    if(!exerciseFloat.floating||e.button!==0)return;
+    if(e.target.closest('button,input,textarea,select,a,.exercise-nav,.exercise-dots'))return;
+    const startX=e.clientX,startY=e.clientY;
+    const startRect=dock.getBoundingClientRect();
+    let moved=false;
+    const move=ev=>{
+      const dx=ev.clientX-startX,dy=ev.clientY-startY;
+      if(!moved&&Math.hypot(dx,dy)<4)return;
+      if(!moved){
+        moved=true;
+        dock.classList.add('is-dragging');
+        document.body.classList.add('tab-dragging');
+      }
+      const vw=window.innerWidth,vh=window.innerHeight;
+      const w=dock.offsetWidth||startRect.width;
+      const nx=Math.round(Math.max(8,Math.min(vw-w-8,startRect.left+dx)));
+      const ny=Math.round(Math.max(48,Math.min(vh-52,startRect.top+dy)));
+      dock.style.left=`${nx}px`;
+      dock.style.top=`${ny}px`;
+    };
+    const end=()=>{
+      window.removeEventListener('pointermove',move);
+      window.removeEventListener('pointerup',end);
+      window.removeEventListener('pointercancel',end);
+      if(!moved)return;
+      dock.classList.remove('is-dragging');
+      document.body.classList.remove('tab-dragging');
+      const r=dock.getBoundingClientRect();
+      exerciseFloat.x=Math.round(r.left);
+      exerciseFloat.y=Math.round(r.top);
+      saveExerciseFloat();
+      onAfterDrag?.();
+    };
+    window.addEventListener('pointermove',move);
+    window.addEventListener('pointerup',end);
+    window.addEventListener('pointercancel',end);
+  });
+}
+function attachExerciseResizeHandles(card,dock,pane){
+  const dirs=['w','e','s','sw','se'];
+  for(const dir of dirs){
+    const h=el('div',{class:`exercise-resize-handle dir-${dir}`,'aria-hidden':'true',title:dir==='se'||dir==='sw'?'拖拽调整大小（双击还原自适应高度）':'拖拽调整大小'});
+    if(dir==='se'||dir==='sw'){
+      h.addEventListener('dblclick',e=>{
+        e.stopPropagation();
+        exerciseFloat.height=null;
+        saveExerciseFloat();
+        applyExerciseFloatBox(pane);
+      });
+    }
+    h.addEventListener('pointerdown',e=>{
+      if(!exerciseFloat.floating||e.button!==0)return;
+      e.preventDefault();e.stopPropagation();
+      const startX=e.clientX,startY=e.clientY;
+      const startRect=dock.getBoundingClientRect();
+      const cardRect=card.getBoundingClientRect();
+      const vw=window.innerWidth,vh=window.innerHeight;
+      const minW=340,maxW=Math.max(minW,Math.min(760,vw-24));
+      const minH=220,maxH=Math.max(minH,vh-68);
+      dock.classList.add('is-resizing');
+      document.body.classList.add('tab-dragging');
+      const move=ev=>{
+        const dx=ev.clientX-startX,dy=ev.clientY-startY;
+        let nextLeft=startRect.left,nextW=startRect.width,nextH=cardRect.height;
+        if(dir.includes('e')){
+          nextW=Math.max(minW,Math.min(maxW,vw-startRect.left-8,startRect.width+dx));
+        }
+        if(dir.includes('w')){
+          const maxGrow=startRect.right-8;
+          nextW=Math.max(minW,Math.min(maxW,maxGrow,startRect.width-dx));
+          nextLeft=startRect.right-nextW;
+        }
+        if(dir.includes('s')){
+          nextH=Math.max(minH,Math.min(maxH,vh-startRect.top-8,cardRect.height+dy));
+        }
+        dock.style.left=`${Math.round(nextLeft)}px`;
+        dock.style.width=`${Math.round(nextW)}px`;
+        if(dir.includes('s')){
+          card.style.height=`${Math.round(nextH)}px`;
+          card.classList.add('has-custom-height');
+        }
+      };
+      const end=()=>{
+        window.removeEventListener('pointermove',move);
+        window.removeEventListener('pointerup',end);
+        window.removeEventListener('pointercancel',end);
+        dock.classList.remove('is-resizing');
+        document.body.classList.remove('tab-dragging');
+        const r=dock.getBoundingClientRect();
+        exerciseFloat.x=Math.round(r.left);
+        exerciseFloat.y=Math.round(r.top);
+        exerciseFloat.width=Math.round(r.width);
+        if(dir.includes('s'))exerciseFloat.height=Math.round(card.getBoundingClientRect().height);
+        saveExerciseFloat();
+      };
+      window.addEventListener('pointermove',move);
+      window.addEventListener('pointerup',end);
+      window.addEventListener('pointercancel',end);
+    });
+    card.append(h);
+  }
+}
 function exerciseDraftFor(record){
   let d=exerciseDrafts.get(record.id);
   if(!d){d={selected:new Set(),blanks:{},rationale:'',skipOpen:false,skipNote:'',submitting:false};exerciseDrafts.set(record.id,d);}
@@ -1036,34 +1218,51 @@ function renderExerciseDock(pane,s,list,locked){
     syncTranscriptAfterDock();
   };
   const canLocate=Boolean(record.runId&&pane.messages.querySelector(`.message.assistant[data-run-id="${CSS.escape(record.runId)}"]`));
-  const locateBtn=canLocate?el('button',{type:'button',class:'exercise-head-btn',title:'定位该题对应的老师讲解',onclick:e=>{e.stopPropagation();locateExerciseMessage(pane,record.runId);}},icon('focus',13),el('span',{},'定位')):null;
+  const floating=Boolean(exerciseFloat.floating);
+  const floatBtn=el('button',{
+    type:'button',
+    class:`exercise-head-btn icon-only${floating?' active':''}`,
+    title:floating?'停靠回输入框上方':'弹出为浮动窗口（可拖拽、可调大小、置顶）',
+    'aria-label':floating?'停靠回输入框上方':'弹出为浮动窗口',
+    onclick:e=>{
+      e.stopPropagation();
+      exerciseFloat.floating=!exerciseFloat.floating;
+      saveExerciseFloat();
+      renderExerciseDock(pane,s,list,locked);
+      syncTranscriptAfterDock();
+      for(const [pid] of panes)if(pid!==s.id&&histories.get(pid)?.exercises?.length)updateConversation(pid);
+    }
+  },icon(floating?'dockIn':'popout',14));
+  const locateBtn=canLocate?el('button',{type:'button',class:'exercise-head-btn icon-only',title:'定位该题对应的老师讲解','aria-label':'定位该题对应的老师讲解',onclick:e=>{e.stopPropagation();locateExerciseMessage(pane,record.runId);}},icon('focus',14)):null;
   const navControls=total>1?el('div',{class:'exercise-nav'},
     el('button',{type:'button',class:'exercise-nav-btn prev',title:'上一题','aria-label':'上一题',onclick:e=>{e.stopPropagation();go(-1);}},icon('right',13)),
     el('span',{class:'exercise-counter'},`${currentIdx+1} / ${total}`),
     el('button',{type:'button',class:'exercise-nav-btn',title:'下一题','aria-label':'下一题',onclick:e=>{e.stopPropagation();go(1);}},icon('right',13))
-  ):null;
+  ):el('span',{class:'exercise-counter solo'},`1 / 1`);
 
   if(st.collapsed){
-    const pendingCount=list.filter(x=>x.status==='pending').length;
     const summaryText=exercisePromptSummary(record.exercise.prompt);
-    const bar=el('div',{class:`exercise-dock-bar ${record.status}`,onclick:toggleCollapse},
+    let suppressBarClick=false;
+    const bar=el('div',{class:`exercise-dock-bar ${record.status}`,onclick:()=>{if(!suppressBarClick)toggleCollapse();}},
       navControls,
-      el('span',{class:'exercise-kind'},exerciseKindText[record.exercise.kind]??'交互题'),
+      !floating?el('span',{class:'exercise-kind'},exerciseKindText[record.exercise.kind]??'交互题'):null,
       el('span',{class:'exercise-bar-summary'},summaryText),
-      badge(pendingCount>0&&record.status!=='pending'?`${pendingCount} 题待答`:(exerciseStatusText[record.status]??record.status),record.status==='submitted'?'accent':pendingCount>0?'warn':''),
       el('div',{class:'exercise-head-actions'},
+        floatBtn,
         locateBtn,
-        el('button',{type:'button',class:'exercise-head-btn expand',title:'展开题卡',onclick:e=>{e.stopPropagation();toggleCollapse();}},el('span',{},'展开'),icon('down',13))
+        el('button',{type:'button',class:'exercise-head-btn icon-only expand',title:'展开题卡','aria-label':'展开题卡',onclick:e=>{e.stopPropagation();toggleCollapse();}},icon('down',14))
       )
     );
     dock.replaceChildren(bar);
+    applyExerciseFloatBox(pane);
+    bindExerciseDrag(bar,dock,pane,()=>{suppressBarClick=true;setTimeout(()=>{suppressBarClick=false;},0);});
     return;
   }
 
   const ex=record.exercise,pending=record.status==='pending',interactive=pending&&!locked;
   const draft=pending?exerciseDraftFor(record):null;
   const sub=record.submission;
-  const dots=total>1&&total<=12?el('div',{class:'exercise-dots',role:'tablist','aria-label':'切换题目'},...list.map((item,i)=>el('button',{
+  const dots=!floating&&total>1&&total<=12?el('div',{class:'exercise-dots',role:'tablist','aria-label':'切换题目'},...list.map((item,i)=>el('button',{
     type:'button',role:'tab','aria-selected':String(i===currentIdx),
     class:`exercise-dot ${item.status}${i===currentIdx?' active':''}`,
     title:`第 ${i+1} 题 · ${exerciseKindText[item.exercise.kind]??'交互题'}（${exerciseStatusText[item.status]??item.status}）`,
@@ -1072,13 +1271,13 @@ function renderExerciseDock(pane,s,list,locked){
   const head=el('div',{class:'exercise-head'},
     el('div',{class:'exercise-head-left'},
       navControls,
-      el('span',{class:'exercise-kind'},exerciseKindText[ex.kind]??'交互题'),
-      badge(exerciseStatusText[record.status]??record.status,record.status==='submitted'?'accent':''),
+      !floating?el('span',{class:'exercise-kind'},exerciseKindText[ex.kind]??'交互题'):null,
       dots
     ),
     el('div',{class:'exercise-head-actions'},
+      floatBtn,
       locateBtn,
-      el('button',{type:'button',class:'exercise-head-btn',title:'收起题卡',onclick:toggleCollapse},el('span',{},'收起'),icon('down',13))
+      el('button',{type:'button',class:'exercise-head-btn icon-only',title:'收起题卡','aria-label':'收起题卡',onclick:toggleCollapse},icon('down',14))
     )
   );
   const promptEl=el('div',{class:'exercise-prompt'},markdown(ex.prompt));
@@ -1116,7 +1315,7 @@ function renderExerciseDock(pane,s,list,locked){
       const updatedList=Array.isArray(histories.get(s.id)?.exercises)?histories.get(s.id).exercises:[];
       const nextPending=updatedList.find(x=>x.status==='pending');
       if(nextPending){st.activeId=nextPending.id;st.collapsed=false;}
-      else{st.collapsed=true;}
+      else if(!exerciseFloat.floating){st.collapsed=true;}
       if(res?.task)rememberTask(res.task);
       if(pane.paneState)pane.paneState.wasAtEnd=true;
       updateConversation(s.id,true);
@@ -1243,7 +1442,11 @@ function renderExerciseDock(pane,s,list,locked){
   }
 
   const scrollArea=el('div',{class:'exercise-scroll'},promptEl,body);
-  dock.replaceChildren(el('section',{class:`exercise-card ${record.status}`,'data-exercise-id':record.id,'aria-label':`${exerciseKindText[ex.kind]??'交互题'} · ${exerciseStatusText[record.status]??record.status}`},head,scrollArea,foot));
+  const card=el('section',{class:`exercise-card ${record.status}`,'data-exercise-id':record.id,'aria-label':`${exerciseKindText[ex.kind]??'交互题'} · ${exerciseStatusText[record.status]??record.status}`},head,scrollArea,foot);
+  if(floating)attachExerciseResizeHandles(card,dock,pane);
+  dock.replaceChildren(card);
+  applyExerciseFloatBox(pane);
+  bindExerciseDrag(head,dock,pane);
   if(focusedField){
     const restored=dock.querySelector(`[data-exercise-field="${CSS.escape(focusedField)}"]`);
     if(restored){restored.focus({preventScroll:true});if(focusSel&&typeof restored.setSelectionRange==='function'){try{restored.setSelectionRange(focusSel.start,focusSel.end);}catch{}}}
@@ -1257,7 +1460,8 @@ function updateConversation(id,scrollToEnd=false){
   const definitions=history?.conceptProjection?.currentConcepts??[];
   const ids=history?.conceptIds??definitions.map(c=>c.id);
   const concepts=s.role==='teacher'?conceptBadges(ids,history?.knownSet,definitions):null;
-  pane.conceptBar.hidden=!concepts;pane.conceptBar.replaceChildren(...(concepts?[concepts]:[]));
+  pane.hasConcepts=Boolean(concepts);
+  pane.conceptBar.hidden=!concepts||pane.headerFold?.isCollapsed?.();pane.conceptBar.replaceChildren(...(concepts?[concepts]:[]));
   if(concepts){
     const prevStates=pane.conceptStates,nextStates=new Map();
     for(const pill of concepts.querySelectorAll('.concept-pill[data-concept-id]')){
@@ -1314,7 +1518,7 @@ function updateConversation(id,scrollToEnd=false){
   const entries=active.filter(t=>t.status!=='running').map(t=>el('div',{class:'queue-item'},badge(taskText[t.status],t.status==='paused'?'warn':''),el('span',{title:t.command.text??t.command.type},t.command.text??(t.command.type==='report.review'?'自动审查报告':'提交报告')),t.command.type==='message.send'&&ib('edit','编辑待发消息',()=>editQueued(t)),ib('close','取消待发任务',act(async()=>{await command({type:'queue.cancel',taskId:t.id,expectedRevision:t.revision});await refreshTasks();}))));
   const error=failed&&showFailed?el('div',{class:'queue-item queue-error'},badge(taskText[failed.status],'warn'),el('span',{},failed.result?.error?.message??(typeof failed.result?.error==='string'?failed.result.error:'队列已暂停，原历史已保留。')),failed.status!=='stopped'&&ib('retry','重新发送这条请求',act(async()=>{if(!await confirmAction('重新发送？','将在当前对话重新发送这条失败的请求（不会新建对话，也不会撤销此前已保存的结果）。','重新发送'))return;rememberTask(await command({type:'task.retry',taskId:failed.id,confirm:true}));await refreshTasks();}))):null;
   pane.queue.replaceChildren(...[error,...entries,hasPaused?el('div',{class:'queue-resume'},btn('继续发送队列',act(async()=>{await command({type:'queue.resume',sessionId:id});await refreshTasks();}),'subtle')):null].filter(Boolean));
-  if(pane.reportAction){pane.reportAction.textContent=finalized?'查看报告':'结束并提交报告';pane.reportAction.disabled=!finalized&&list.some(t=>t.command.type==='session.finish'&&moving(t));}
+  if(pane.reportAction){pane.reportAction.textContent=finalized?'查看报告':'结束并提交报告';pane.reportAction.disabled=!finalized&&list.some(t=>t.command.type==='session.finish'&&moving(t));pane.refreshHeaderFold?.();}
   pane.queue.hidden=!pane.queue.childNodes.length;pane.stop.hidden=!running;const isDisabled=locked;pane.setDisabled?.(isDisabled,isDisabled?(finalized?'本次报告已提交；可从路线图打开新的教学。':'该会话已结束。'):undefined);pane.submit.disabled=isDisabled||pane.submit.dataset.sending==='true';
 }
 function editQueued(t){const input=el('textarea',{rows:4,value:t.command.text,'aria-label':'待发消息文本'});const dlg=modal('编辑待发消息',field('消息',input),[btn('保存',act(async()=>{await command({type:'queue.edit',taskId:t.id,expectedRevision:t.revision,text:input.value});dlg.close();await refreshTasks();}),'primary')]);}
@@ -1708,7 +1912,7 @@ function receive(event,replay=false){
 async function refreshVisible(){await Promise.allSettled([...new Set([activeSession()?.id,sideSession()?.id].filter(Boolean))].map(loadConversation));}
 async function connect(token){
   controller?.abort();setToken(token);const state=await query({type:'backend.state',after:0});const saved=read(key,null);
-  if(instance!==state.instanceId){paneCleanups.main?.();paneCleanups.side?.();paneCleanups.main=paneCleanups.side=null;ui=saved?.instance===state.instanceId?{...empty(),...saved.ui}:empty();normalizeSideTabs();instance=state.instanceId;sequence=0;tasks.clear();partials.clear();histories.clear();exerciseDrafts.clear();exerciseDockState.clear();panes.clear();renderedIds.main=null;renderedIds.side=null;}
+  if(instance!==state.instanceId){paneCleanups.main?.();paneCleanups.side?.();paneCleanups.main=paneCleanups.side=null;ui=saved?.instance===state.instanceId?{...empty(),...saved.ui}:empty();normalizeSideTabs();instance=state.instanceId;sequence=0;tasks.clear();partials.clear();histories.clear();exerciseDrafts.clear();exerciseDockState.clear();for(const p of panes.values())p.headerFold?.dispose?.();panes.clear();renderedIds.main=null;renderedIds.side=null;}
   for(const task of state.tasks)rememberTask(task);for(const event of state.events)receive(event,true);sequence=state.sequence;
   setConnection(true);sessionStorage.setItem('teacher-local-token',token);settings=await query({type:'settings.get'});applyTheme(settings.theme,settings.themeStyle);syncPermissionButtons();
   await refreshCatalog();renderAll(true);await refreshVisible();app.setAttribute('aria-busy','false');save();

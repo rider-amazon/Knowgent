@@ -1,6 +1,6 @@
 import { conceptBadges } from './content.js';
 import { query,command } from './api.js';
-import { el,icon,ib,btn,badge,field,modal,notice,act } from './dom.js';
+import { el,icon,ib,btn,badge,field,modal,notice,act,createHeaderFold } from './dom.js';
 
 const svgNS='http://www.w3.org/2000/svg';
 function svg(tag,attrs={}){const n=document.createElementNS(svgNS,tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);return n;}
@@ -29,10 +29,12 @@ export function routeView(container,tab,ctx){
   let transform={x:50,y:65,z:1},positions=Object.create(null),layoutRevision=0,allLayouts={},layoutTimer,layoutSaving=Promise.resolve(),writeChain=Promise.resolve(),localHistory=[],cursor=0;
   const {courseId,target}=tab,editableTarget=target==='proposal'?'proposal':'draft';
   const header=el('header',{class:'content-head'}),stage=el('div',{class:'graph-stage',tabindex:0,'aria-label':'路线画布'}),surface=el('div',{class:'graph-surface'}),edgeLayer=svg('svg',{class:'graph-edges','aria-hidden':'true'}),nodeLayer=el('div',{class:'graph-nodes'}),footer=el('div',{class:'graph-footer'}),status=el('span',{class:'save-state',role:'status'},'读取路线…');
+  const headerFold=createHeaderFold('route',collapsed=>{header.hidden=collapsed;});
+  header.hidden=headerFold.isCollapsed();
   const details=el('aside',{class:'node-details',hidden:true,'aria-label':'节点详情'});
   let detailId=null,detailEditing=false,detailDraft=null;
   const marker=svg('marker',{id:`arrow-${crypto.randomUUID()}`,markerWidth:9,markerHeight:9,refX:8,refY:4.5,orient:'auto'});marker.append(svg('path',{d:'M0 0L9 4.5L0 9z'}));const defs=svg('defs');defs.append(marker);edgeLayer.append(defs);
-  surface.append(edgeLayer,nodeLayer);stage.append(surface);container.append(header,el('div',{class:'graph-workspace'},stage,details),footer);
+  surface.append(edgeLayer,nodeLayer);stage.append(surface);container.append(header,headerFold.dock,el('div',{class:'graph-workspace'},stage,details),footer);
   const layoutKey=target==='legacy-draft'?'draft':target;
   function point(id){const value=positions[id];if(value&&Number.isFinite(value.x)&&Number.isFinite(value.y))return value;const i=data.nodes.findIndex(n=>n.id===id);return positions[id]={x:Math.max(0,i)*300,y:75,w:235,h:156};}
   function applyView(){surface.style.transform=`translate(${transform.x}px,${transform.y}px) scale(${transform.z})`;stage.style.backgroundSize=`${22*transform.z}px ${22*transform.z}px`;stage.style.backgroundPosition=`${transform.x}px ${transform.y}px`;}
@@ -148,12 +150,27 @@ export function routeView(container,tab,ctx){
     if(disposed||!data)return;
     const canEdit=target!=='legacy-draft'&&(target!=='formal'||formal?.status==='frozen')&&(target==='formal'||editor?.status!=='applied'&&editor?.status!=='rejected');
     const undoIndex=target==='formal'?cursor:editor?.cursor??0,total=target==='formal'?localHistory.length:editor?.history.length??0;
+    const toggleEdit=()=>{if(editing&&target==='formal'&&cursor>0){void ctx.confirm('放弃未保存修改？','正式路线不会改变。','放弃').then(ok=>{if(ok){editing=false;void load(true);}});return;}editing=!editing;editingNode=null;pinned=null;localHistory=[structuredClone(data)];cursor=0;draw();};
+    const showSkip=!editing&&target==='formal'&&progress?.currentNodeId;
+    const showApply=target==='formal'?editing:target==='legacy-draft'?formal?.status==='draft':editor?.status==='editing';
+    const applyLabel=target==='formal'?'保存正式路线':target==='proposal'?'比较并确认提案':'确认学习路线';
     header.replaceChildren(el('div',{},el('p',{class:'eyebrow'},ctx.name??'教学'),el('h2',{},targets[target]),el('p',{class:'muted small'},data.title||'未命名路线')),el('div',{class:'tool-row'},target==='formal'&&formal?badge(`v${formal.version}`):editor?badge(editorStatus[editor.status]):null,
-      canEdit?ib('edit',editing?'退出编辑':'编辑路线',()=>{if(editing&&target==='formal'&&cursor>0){void ctx.confirm('放弃未保存修改？','正式路线不会改变。','放弃').then(ok=>{if(ok){editing=false;void load(true);}});return;}editing=!editing;editingNode=null;pinned=null;localHistory=[structuredClone(data)];cursor=0;draw();},{'aria-pressed':editing?'true':'false'}):null,
-      !editing&&target==='formal'&&progress?.currentNodeId?ib('right','明确跳过当前主线节点',act(skipCurrent)):null,
+      canEdit?ib('edit',editing?'退出编辑':'编辑路线',toggleEdit,{'aria-pressed':editing?'true':'false'}):null,
+      showSkip?ib('right','明确跳过当前主线节点',act(skipCurrent)):null,
       editing?ib('file','编辑路线信息',editMeta):null,editing?ib('link',linkFrom?'选择连线的目标卡片':'从选中节点建立连线',()=>{if(selected){linkFrom=selected;notice('点击目标节点完成连线。');}},{disabled:!selected}):null,
       editing?ib('trash','删除选中节点',removeSelected,{disabled:!selected}):null,editing?ib('undo','撤销（Ctrl+Z）',act(()=>undo(-1)),{disabled:undoIndex<1}):null,editing?ib('redo','重做（Ctrl+Shift+Z）',act(()=>undo(1)),{disabled:undoIndex>=total-1}):null,
-      (target==='formal'?editing:target==='legacy-draft'?formal?.status==='draft':editor?.status==='editing')?ib('check',target==='formal'?'保存正式路线':target==='proposal'?'比较并确认提案':'确认学习路线',act(apply),{class:'icon-button emphasized'}):null));
+      showApply?ib('check',applyLabel,act(apply),{class:'icon-button emphasized'}):null,
+      headerFold.collapseBtn()));
+    headerFold.refresh(()=>[
+      canEdit?{icon:'edit',label:editing?'退出编辑':'编辑路线',pressed:editing,active:editing,onclick:toggleEdit}:null,
+      showSkip?{icon:'right',label:'明确跳过当前主线节点',onclick:act(skipCurrent)}:null,
+      editing?{icon:'file',label:'编辑路线信息',onclick:editMeta}:null,
+      editing?{icon:'link',label:linkFrom?'选择连线的目标卡片':'从选中节点建立连线',disabled:!selected,onclick:()=>{if(selected){linkFrom=selected;notice('点击目标节点完成连线。');}}}:null,
+      editing?{icon:'trash',label:'删除选中节点',disabled:!selected,onclick:removeSelected}:null,
+      editing?{icon:'undo',label:'撤销（Ctrl+Z）',disabled:undoIndex<1,onclick:act(()=>undo(-1))}:null,
+      editing?{icon:'redo',label:'重做（Ctrl+Shift+Z）',disabled:undoIndex>=total-1,onclick:act(()=>undo(1))}:null,
+      showApply?{icon:'check',label:applyLabel,emphasized:true,onclick:act(apply)}:null,
+    ]);
     footer.replaceChildren(status,el('span',{class:'graph-hint'},editing?'双击空白新增 · 双击卡片编辑':'拖动空白平移 · 滚轮缩放'),el('div',{class:'tool-row'},ib('minus','缩小画布',()=>zoom(-.15)),el('span',{class:'zoom'},`${Math.round(transform.z*100)}%`),ib('plus','放大画布',()=>zoom(.15)),ib('focus','适应画布视口',()=>{fit();renderHead();scheduleLayout();})));
   }
   function zoom(delta,x=stage.clientWidth/2,y=stage.clientHeight/2){const next=clamp(transform.z+delta,.35,2.2),ratio=next/transform.z;transform={x:x-(x-transform.x)*ratio,y:y-(y-transform.y)*ratio,z:next};applyView();renderHead();scheduleLayout();}
@@ -167,10 +184,10 @@ export function routeView(container,tab,ctx){
     const [r,e,s,ss,p,l]=settled.map(x=>x.value);formal=r?.route;knownSet=r?.knownSet??[];editor=e;states=s?.states??[];sessions=ss?.sessions??[];progress=p?.progress;
     if(!preserveLayout&&l){layoutRevision=l.revision;allLayouts=l.value;const saved=allLayouts[layoutKey];if(saved){positions=Object.assign(Object.create(null),saved.positions);if(Number.isFinite(saved.transform?.z))transform={x:saved.transform.x,y:saved.transform.y,z:clamp(saved.transform.z,.35,2.2)};}}
     if(target==='formal'||target==='legacy-draft')data=formal?fromRoute(formal):null;else data=editor?structuredClone(editor.history[editor.cursor]):null;
-    if(!data){header.replaceChildren(el('h2',{},targets[target]));stage.replaceChildren(el('div',{class:'graph-empty'},icon('graph',35),el('h3',{},'还没有这份路线'),el('p',{},'在主教学对话中澄清目标，由主教学生成草案。')));return;}
+    if(!data){header.replaceChildren(el('h2',{},targets[target]),headerFold.collapseBtn());headerFold.refresh(()=>[]);stage.replaceChildren(el('div',{class:'graph-empty'},icon('graph',35),el('h3',{},'还没有这份路线'),el('p',{},'在主教学对话中澄清目标，由主教学生成草案。')));return;}
     if(!preserveLayout&&!allLayouts[layoutKey])fit();
     status.textContent=target==='formal'?'正式版本 · 布局独立保存':editorStatus[editor?.status]??'待确认';draw();
   }
   void load().catch(e=>notice(e.message,true));
-  return()=>{disposed=true;if(layoutTimer)persistLayout();};
+  return()=>{disposed=true;headerFold.dispose();if(layoutTimer)persistLayout();};
 }
