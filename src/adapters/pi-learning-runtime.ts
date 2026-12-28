@@ -6,9 +6,9 @@ import { createAgentSession, createExtensionRuntime, ModelRuntime, SessionManage
 import type { ResourceLoader, ToolDefinition } from '@earendil-works/pi-coding-agent';
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { Type } from 'typebox';
-import { Check } from 'typebox/value';
 import { PresentExerciseSchema, type ExerciseRecord } from '../domain/exercises.ts';
-import type { ReportPayload, ReportReviewContext } from '../domain/reports.ts';
+import { FINISH_PROMPT, type ReportPayload, type ReportReviewContext } from '../domain/reports.ts';
+import { PiToolBudget } from './pi-tool-budget.ts';
 import { ASSESSMENT_RULES, REVIEW_RULES, SubmissionSchema, AuditSchema, submittedReport, auditDecision, assessmentOf } from '../domain/assessment.ts';
 import type { RuntimeEvent, RuntimeSessionSpec, SessionCompactResult, SessionContextUsage, SessionRuntime, WebSourceItem } from '../application/contracts.ts';
 import type { OriginalMessage, RuntimeBindings, RuntimeOpenOptions, RuntimeReference, RuntimeSendOptions } from '../application/learning-ports.ts';
@@ -67,6 +67,24 @@ function messageText(content: unknown): string {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
   return content.flatMap((part: unknown) => part && typeof part === 'object' && 'type' in part && part.type === 'text' && 'text' in part && typeof part.text === 'string' ? [part.text] : []).join('');
+}
+
+function studentObservations(branch: ReturnType<SessionManager['getBranch']>) {
+  const observations: Array<{ entryId: string; text: string; turn: number; kind: 'exercise_answer' | 'exercise_skip' | 'message'; teacherPrompt?: string }> = [];
+  let teacherPrompt: string | undefined;
+  for (const entry of branch) {
+    if (entry.type !== 'message' || (entry.message.role !== 'assistant' && entry.message.role !== 'user')) continue;
+    const text = messageText(entry.message.content);
+    if (entry.message.role === 'assistant' && text.trim()) {
+      teacherPrompt = text.replace(/\s+/g, ' ').trim().slice(0, 280);
+    } else if (entry.message.role === 'user' && text !== FINISH_PROMPT) {
+      const kind = text.startsWith('[交互题作答] ') ? 'exercise_answer'
+        : text.startsWith('[暂不作答 · 跳过交互题] ') ? 'exercise_skip' : 'message';
+      observations.push({ entryId: entry.id, text, turn: observations.length + 1, kind, teacherPrompt });
+      teacherPrompt = undefined;
+    }
+  }
+  return observations;
 }
 
 const ordinaryTools = (role: RuntimeSessionSpec['role']) => role === 'teacher' ? ['read_current_node', 'read_observations', 'read_learning_process'] : role === 'side' ? ['read_context'] : [];
@@ -188,18 +206,31 @@ ${REVIEW_RULES}
         execute: async () => ({ content: [{ type: 'text', text: JSON.stringify(spec.node) }], details: {} }),
       },
       {
-        name: 'read_observations', label: '读取作答引用', description: '读取当前教学会话的原始用户消息引用，用于报告证据。', parameters: Type.Object({}),
-        execute: async () => {
-          const messages = this.sessions.get(id)!.session.sessionManager.getBranch().flatMap((item) => item.type === 'message' && item.message.role === 'user'
-            ? [{ entryId: item.id, text: messageText(item.message.content) }] : []);
-          return { content: [{ type: 'text', text: JSON.stringify(messages) }], details: {} };
+        name: 'read_observations', label: '读取作答引用',
+        description: '读取当前分支的原始学生消息。默认最近 30 轮；用 entryId 精确核对一条，或用 fromTurn（从 1 开始）和 limit 按时间翻阅。跳过题卡不是有效作答。',
+        parameters: Type.Object({
+          entryId: Type.Optional(Type.String({ minLength: 1 })),
+          fromTurn: Type.Optional(Type.Integer({ minimum: 1 })),
+          limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
+        }, { additionalProperties: false }),
+        execute: async (_callId, params) => {
+          const { entryId, fromTurn, limit = 30 } = params as { entryId?: string; fromTurn?: number; limit?: number };
+          const messages = studentObservations(this.sessions.get(id)!.session.sessionManager.getBranch());
+          const start = fromTurn === undefined ? Math.max(0, messages.length - limit) : fromTurn - 1;
+          const result = entryId ? messages.filter(item => item.entryId === entryId) : messages.slice(start, start + limit);
+          if (entryId && !result.length) throw new Error('entryId ' + entryId + ' 不是当前分支可引用的学生消息。');
+          return { content: [{ type: 'text', text: JSON.stringify(result.map(({ teacherPrompt, ...item }) => item)) }], details: {} };
         },
       },
       {
         name: 'submit_report', label: '提交报告', description: `仅应用 finish 回合可用。提交逐项观察和原始学生引用，不直接修改学习状态。${ASSESSMENT_RULES}`, parameters: SubmissionSchema,
         execute: async (_callId, params) => {
           if (!bindings || !this.sessions.get(id)?.allowSubmit) throw new Error('Report submission requires an explicit finish operation');
-          const payload=submittedReport(params);if(!faux&&(!payload.completionSummary||!payload.learningProcess))throw new Error('新报告必须包含 completionSummary 与 learningProcess；无过程观察时传空数组。');
+          const payload = submittedReport(params);
+          if (!faux) {
+            const missing = [!payload.completionSummary ? 'completionSummary' : '', !payload.learningProcess ? 'learningProcess' : ''].filter(Boolean);
+            if (missing.length) throw new Error('Invalid report payload: 缺少 ' + missing.join(', ') + '；无过程观察时 learningProcess 请传空数组。');
+          }
           const report = await bindings.submitReport(payload);
           return { content: [{ type: 'text', text: JSON.stringify({ reportId: report.id, status: report.status }) }], details: {} };
         },
@@ -210,11 +241,10 @@ ${REVIEW_RULES}
       execute: async (_callId, params) => {
         const reportId = this.sessions.get(id)?.reviewTarget;
         if (!bindings || !reportId) throw new Error('No report assigned for review');
-        if (!Check(AuditSchema, params)) throw new Error('Invalid report audit');
         const target = this.sessions.get(id)?.reviewContext;
         if (!target) throw new Error('No report context for audit');
-        const decision = auditDecision(target.report.payload, target.criteria.length, params);
-        const report = await bindings.reviewReport(reportId, decision, params.reason);
+        const decision = auditDecision(target.report.payload, target.criteria.length, params, true);
+        const report = await bindings.reviewReport(reportId, decision, (params as {reason:string}).reason);
         return { content: [{ type: 'text', text: JSON.stringify({ reportId: report.id, status: report.status, reason: report.reason }) }], details: {} };
       },
     }];
@@ -234,7 +264,12 @@ ${REVIEW_RULES}
       const check=params as {criteriaCheck:Array<{index:number;studentAnswered:boolean;briefEvidence:string}>;studentHasOpenDoubt:boolean};
       const expected=spec.node?.criteria.length??0;
       const covered=new Set(check.criteriaCheck.filter(c=>c.studentAnswered&&c.index>=0&&c.index<expected).map(c=>c.index));
-      if(check.studentHasOpenDoubt||covered.size<expected)throw new Error('尚有未验证标准或学生存在未解疑问，暂不建议收尾，请先针对性追问确认。');
+      const missing = Array.from({ length: expected }, (_, index) => index).filter(index => !covered.has(index));
+      const blockers = [
+        ...(missing.length ? ['criteriaCheck 未验证的标准索引：' + missing.join(', ')] : []),
+        ...(check.studentHasOpenDoubt ? ['studentHasOpenDoubt：学生仍有未解疑问'] : []),
+      ];
+      if (blockers.length) throw new Error(blockers.join('；') + '。请先针对性回应或追问。');
       return {content:[{type:'text',text:JSON.stringify(bindings.suggestFinish!())}],details:{}};
     }});
     if (presentExercise) tools.push({
@@ -245,7 +280,7 @@ ${REVIEW_RULES}
       execute: async (_id, params) => {
         const entry = this.sessions.get(id)!;
         const count = entry.exerciseCountInRun ?? 0;
-        if (count >= 1) throw new Error('本轮已出示一道交互题卡，请先等待学生作答或跳过，不要在同一轮连续发送多道题。');
+        if (count >= 1) throw new Error('本轮已出示一道交互题卡，本轮不可重试，请先用文字回应学生并等待其作答或跳过。');
         const created = presentExercise(params, entry.currentRunId) as ExerciseRecord;
         entry.exerciseCountInRun = count + 1;
         return {
@@ -259,14 +294,14 @@ ${REVIEW_RULES}
       tools.push(
         {name:'document_info',label:'查看文档目录与元信息',description:'获取 PDF/Word/Excel/PPT/代码/图片 的目录、页数、工作表列表、幻灯片标题等基本信息，不加载全文。处理大文档时优先调用。',parameters:Type.Object({path:Type.String({minLength:1,maxLength:4000})},{additionalProperties:false}),execute:async(_id,input)=>({content:[{type:'text',text:JSON.stringify(await docs.info((input as {path:string}).path))}],details:{}})},
         {name:'document_search',label:'检索文档内容',description:'在 PDF/Word/Excel/PPT/文本 中按关键词检索，定位到具体页码、工作表行号、幻灯片编号或行号。',parameters:Type.Object({path:Type.String({minLength:1,maxLength:4000}),query:Type.String({minLength:1,maxLength:500}),maxHits:Type.Optional(Type.Integer({minimum:1,maximum:50}))},{additionalProperties:false}),execute:async(_id,input)=>{const p=input as {path:string;query:string;maxHits?:number};return {content:[{type:'text',text:JSON.stringify(await docs.search(p.path,p.query,p.maxHits))}],details:{}}; }},
-        {name:'document_read',label:'按范围读取文档',description:'按指定范围精准读取文档原生内容：PDF 用 pages（如 "1-5"），PPT 用 slides（如 "1-8"），Excel/CSV 用 sheet+startRow+endRow，Word 用 startParagraph+endParagraph，代码/文本用 startLine+endLine。',parameters:Type.Object({path:Type.String({minLength:1,maxLength:4000}),pages:Type.Optional(Type.String()),slides:Type.Optional(Type.String()),sheet:Type.Optional(Type.String()),startRow:Type.Optional(Type.Integer({minimum:1})),endRow:Type.Optional(Type.Integer({minimum:1})),startLine:Type.Optional(Type.Integer({minimum:1})),endLine:Type.Optional(Type.Integer({minimum:1})),startParagraph:Type.Optional(Type.Integer({minimum:1})),endParagraph:Type.Optional(Type.Integer({minimum:1}))},{additionalProperties:false}),execute:async(_id,input)=>{const {path,...opts}=input as {path:string;[k:string]:unknown};return {content:[{type:'text',text:JSON.stringify(await docs.read(path,opts))}],details:{}}; }},
-        {name:'document_view',label:'查看图像或指定页',description:'查看图片文件的视觉内容（返回多模态图像），或查看 PDF/PPT 的指定单页内容。',parameters:Type.Object({path:Type.String({minLength:1,maxLength:4000}),page:Type.Optional(Type.Integer({minimum:1})),slide:Type.Optional(Type.Integer({minimum:1}))},{additionalProperties:false}),execute:async(_id,input)=>{const {path,page,slide}=input as {path:string;page?:number;slide?:number};const res=await docs.view(path,{page,slide});const content:Array<{type:'text';text:string}|{type:'image';data:string;mimeType:string}>=[{type:'text',text:res.text}];if(res.image)content.push({type:'image',data:res.image.data,mimeType:res.image.mimeType});return {content,details:{}}; }},
+        {name:'document_read',label:'按范围读取文档',description:'按指定范围精准读取文档原生内容：PDF 用 pages（如 "1-5"），PPT 用 slides（如 "1-8"），Excel/CSV 用 sheet+startRow+endRow，Word 用 startParagraph+endParagraph，代码/文本用 startLine+endLine。',parameters:Type.Object({path:Type.String({minLength:1,maxLength:4000}),pages:Type.Optional(Type.String()),slides:Type.Optional(Type.String()),sheet:Type.Optional(Type.String()),startRow:Type.Optional(Type.Number()),endRow:Type.Optional(Type.Number()),startLine:Type.Optional(Type.Number()),endLine:Type.Optional(Type.Number()),startParagraph:Type.Optional(Type.Number()),endParagraph:Type.Optional(Type.Number())},{additionalProperties:false}),execute:async(_id,input)=>{const {path,...opts}=input as {path:string;[k:string]:unknown};return {content:[{type:'text',text:JSON.stringify(await docs.read(path,opts))}],details:{}}; }},
+        {name:'document_view',label:'查看图像或指定页',description:'查看图片文件的视觉内容（返回多模态图像），或查看 PDF/PPT 的指定单页内容。',parameters:Type.Object({path:Type.String({minLength:1,maxLength:4000}),page:Type.Optional(Type.Number()),slide:Type.Optional(Type.Number())},{additionalProperties:false}),execute:async(_id,input)=>{const {path,page,slide}=input as {path:string;page?:number;slide?:number};const res=await docs.view(path,{page,slide});const content:Array<{type:'text';text:string}|{type:'image';data:string;mimeType:string}>=[{type:'text',text:res.text}];if(res.image)content.push({type:'image',data:res.image.data,mimeType:res.image.mimeType});return {content,details:{}}; }},
       );
     }
     if(web){
       tools.push(
-        {name:'web_search',label:'联网搜索',description:'仅在需要核验最新文档、库版本、时效性事实或补充权威定义时调用联网搜索；回答时应自然标注参考来源，避免无必要滥搜拖慢教学节奏。',parameters:Type.Object({query:Type.String({minLength:1,maxLength:500}),count:Type.Optional(Type.Integer({minimum:1,maximum:10}))},{additionalProperties:false}),execute:async(_id,input)=>{const p=input as {query:string;count?:number};const res=await web.search(p.query,p.count) as {results?:Array<{url?:string;title?:string}>};const searched=(Array.isArray(res?.results)?res.results:[]).map((r)=>typeof r?.url==='string'?webSource(r.url,r.title):undefined).filter((item):item is WebSourceItem=>Boolean(item));return {content:[{type:'text',text:JSON.stringify(res)}],details:{searched}}; }},
-        {name:'web_fetch',label:'抓取网页正文',description:'当 web_search 返回的摘要不够详细时，抓取指定公开网页的清洗后正文进行精读。',parameters:Type.Object({url:Type.String({minLength:1,maxLength:2000})},{additionalProperties:false}),execute:async(_id,input)=>{const res=await web.fetch((input as {url:string}).url) as {url?:string;title?:string};const item=typeof res?.url==='string'?webSource(res.url,res.title):undefined;return {content:[{type:'text',text:JSON.stringify(res)}],details:{opened:item?[item]:[]}}; }},
+        {name:'web_search',label:'联网搜索',description:'仅在需要核验最新文档、库版本、时效性事实或补充权威定义时调用联网搜索；回答时应自然标注参考来源，避免无必要滥搜拖慢教学节奏。',parameters:Type.Object({query:Type.String({minLength:1,maxLength:500}),count:Type.Optional(Type.Integer({minimum:1,maximum:10}))},{additionalProperties:false}),execute:async(_id,input,signal)=>{const p=input as {query:string;count?:number};const res=await web.search(p.query,p.count,signal) as {results?:Array<{url?:string;title?:string}>};const searched=(Array.isArray(res?.results)?res.results:[]).map((r)=>typeof r?.url==='string'?webSource(r.url,r.title):undefined).filter((item):item is WebSourceItem=>Boolean(item));return {content:[{type:'text',text:JSON.stringify(res)}],details:{searched}}; }},
+        {name:'web_fetch',label:'抓取网页正文',description:'当 web_search 返回的摘要不够详细时，抓取指定公开网页的清洗后正文进行精读。',parameters:Type.Object({url:Type.String({minLength:1,maxLength:2000})},{additionalProperties:false}),execute:async(_id,input,signal)=>{const res=await web.fetch((input as {url:string}).url,signal) as {url?:string;title?:string};const item=typeof res?.url==='string'?webSource(res.url,res.title):undefined;return {content:[{type:'text',text:JSON.stringify(res)}],details:{opened:item?[item]:[]}}; }},
       );
     }
     if(readFile)tools.push({name:'read_authorized_file',label:'读取本地资料文件',description:'读取当前课程工作区、用户附加文件或当前权限模式允许的本地文件。大文档或 Office 文档优先使用 document_info/search/read/view。',parameters:Type.Object({path:Type.String({minLength:1,maxLength:4000})},{additionalProperties:false}),execute:async(_id,input)=>({content:[{type:'text',text:JSON.stringify(await readFile((input as {path:string}).path))}],details:{}})});
@@ -277,7 +312,7 @@ ${REVIEW_RULES}
         retry: faux ? { enabled: false } : { enabled: true, maxRetries: 2, baseDelayMs: 1500, maxAgentDelayMs: 6000, provider: { timeoutMs: 120000, maxRetries: 1 } },
         cacheWarming: 'off',
       }),
-      resourceLoader, noTools: 'builtin', tools: tools.map((tool) => tool.name), customTools: tools,
+      resourceLoader, noTools: 'builtin', tools: tools.map((tool) => tool.name), customTools: tools.map(tool => ({ ...tool, executionMode: 'sequential' })),
     });
     const ordinary=[...ordinaryTools(spec.role),...(presentExercise?['present_exercise']:[]),...(spec.role==='teacher'&&bindings?.suggestFinish?['suggest_finish']:[]),...(spec.role==='main'&&bindings?.plan?['plan_learning','propose_route']:[]),...(listFiles?['list_workspace_files']:[]),...(docs?['document_info','document_search','document_read','document_view']:[]),...(web?['web_search','web_fetch']:[]),...(readFile?['read_authorized_file']:[])];
     session.setActiveToolsByName(ordinary);
@@ -285,13 +320,20 @@ ${REVIEW_RULES}
     this.sessions.set(id, { session, faux, spec: structuredClone(spec), bindings, tools });
     return { sessionId: manager.getSessionId(), file: manager.getSessionFile()! };
   }
-  async readOriginal(id: string, entryId: string): Promise<OriginalMessage | undefined> {
+  async readOriginal(id: string, entryId: string, includeContext = false): Promise<OriginalMessage | undefined> {
     const reference = this.references(id);
     const manager = this.sessions.get(id)?.session.sessionManager ?? (reference ? this.openReference(reference) : undefined);
-    const entry = manager?.getEntry(entryId);
-    if (!entry || entry.type !== 'message') return undefined;
-    if (entry.message.role !== 'user' && entry.message.role !== 'assistant') return { role: 'other', text: '' };
-    return { role: entry.message.role, text: messageText(entry.message.content) };
+    const branch = manager?.getBranch();
+    const entry = branch?.find(item => item.id === entryId);
+    if (!branch || !entry) return undefined;
+    if (entry.type === 'message' && entry.message.role === 'user') {
+      const text = messageText(entry.message.content);
+      if (text === FINISH_PROMPT) return { role: 'other', text: '' };
+      const observation = includeContext ? studentObservations(branch).find(item => item.entryId === entryId) : undefined;
+      return { role: 'user', text, ...(observation ? { turn: observation.turn, ...(observation.teacherPrompt ? { teacherPrompt: observation.teacherPrompt } : {}) } : {}) };
+    }
+    if (entry.type === 'message' && entry.message.role === 'assistant') return { role: 'assistant', text: messageText(entry.message.content) };
+    return { role: 'other', text: '' };
   }
   async send(id: string, text: string, emit: (event: RuntimeEvent) => void, options?: RuntimeSendOptions): Promise<string> {
     const entry = this.sessions.get(id);
@@ -303,7 +345,8 @@ ${REVIEW_RULES}
     entry.exerciseCountInRun = 0;
     let unsubscribe = () => {};
     let settled = false;
-    let requiredToolSucceeded = false;
+    const requiredTool = options?.mode === 'finish' ? 'submit_report' : options?.mode === 'review' ? 'review_report' : undefined;
+    const budget = new PiToolBudget(options?.mode === 'finish' ? 14 : options?.mode === 'review' ? 8 : 24, () => session.abort(), requiredTool);
     try {
       session.setActiveToolsByName(options?.mode === 'finish' ? [...ordinaryTools('teacher'), 'submit_report']
         : options?.mode === 'review' ? ['review_report'] : this.activeTools.get(id) ?? ordinaryTools(spec.role));
@@ -315,14 +358,14 @@ ${REVIEW_RULES}
       if (options?.mode === 'review') {
         entry.reviewTarget = options.context.report.id;
         entry.reviewContext = structuredClone(options.context);
-        const { report, criteria, evidence } = options.context;
-        await session.sendCustomMessage({ customType: 'assigned-report', content: JSON.stringify({ observations: report.payload, criteria, evidence }), display: false }, { triggerTurn: false });
+        const { report, criteria, evidence, surroundingContext } = options.context;
+        await session.sendCustomMessage({ customType: 'assigned-report', content: JSON.stringify({ observations: report.payload, criteria, evidence, surroundingContext }), display: false }, { triggerTurn: false });
       }
       if (faux && options?.mode === 'finish') {
         const exercise = exerciseFor(spec.node!.criteria);
         const branch = session.sessionManager.getBranch();
         const exerciseAt = branch.findIndex((item) => item.type === 'message' && item.message.role === 'assistant' && messageText(item.message.content).includes(`练习：${exercise.prompt}`));
-        const answers = branch.slice(exerciseAt + 1).filter((item) => item.type === 'message' && item.message.role === 'user' && messageText(item.message.content) !== '用户请求结束本次节点教学并提交报告。');
+        const answers = branch.slice(exerciseAt + 1).filter((item) => item.type === 'message' && item.message.role === 'user' && messageText(item.message.content) !== FINISH_PROMPT);
         const answer = exerciseAt >= 0 ? answers.at(-1) : undefined;
         const quote = answer?.type === 'message' && answer.message.role === 'user' ? messageText(answer.message.content) : '';
         const payload: ReportPayload = {
@@ -376,6 +419,7 @@ ${REVIEW_RULES}
         ]);
       }
       unsubscribe = session.subscribe((event) => {
+        if (event.type === 'tool_execution_start' || event.type === 'tool_execution_end') budget.observe(event);
         if (!options?.mode && event.type === 'message_update' && event.assistantMessageEvent.type === 'thinking_delta') {
           const delta = event.assistantMessageEvent.delta;
           if (delta) emit({ type: 'thinking', delta });
@@ -402,19 +446,24 @@ ${REVIEW_RULES}
             ...(details?.searched?.length ? { searched: details.searched } : {}),
             ...(details?.opened?.length ? { opened: details.opened } : {}),
           });
-          if (!event.isError && event.toolName === (options?.mode === 'finish' ? 'submit_report' : 'review_report')) requiredToolSucceeded = true;
         }
         if (event.type === 'agent_settled') settled = true;
       });
       const messageStartIndex = session.messages.length;
-      await session.prompt(text);
+      try { await session.prompt(text); }
+      catch (error) {
+        budget.checkStopped();
+        budget.checkRequired(error instanceof Error ? classifyPiError(error.message) : undefined);
+        throw error;
+      }
+      budget.checkStopped();
       const last = session.messages.findLast((message) => message.role === 'assistant');
       if (!settled || !last || last.stopReason === 'error' || last.stopReason === 'aborted') {
         const hint = last && 'errorMessage' in last && typeof last.errorMessage === 'string' ? classifyPiError(last.errorMessage) : undefined;
-        if (hint) throw new ApplicationError('RUNTIME_ERROR', hint);
-        throw new Error('Unsuccessful Pi run');
+        budget.checkRequired(hint);
+        throw new ApplicationError('RUNTIME_ERROR', budget.withDiagnosis(hint ?? 'Unsuccessful Pi run'));
       }
-      if (options?.mode && !requiredToolSucceeded) throw new Error('Required business tool failed');
+      budget.checkRequired();
       const turnTexts = session.messages
         .slice(messageStartIndex)
         .filter((message) => message.role === 'assistant')

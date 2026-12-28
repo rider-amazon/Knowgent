@@ -103,15 +103,18 @@ export function projectKnownSet(route: RouteView, states: readonly NodeStateView
 }
 
 /** 检查 requires 先修关系是否存在时间倒挂：A requires B 时，B 首次出现的节点不能晚于 A 首次出现的节点。 */
-export function validateConceptOrder(nodes: readonly Pick<NodeDefinition, 'title' | 'conceptIds'>[], relations: readonly ConceptRelation[] = []): void {
+export function validateConceptOrder(nodes: readonly Pick<NodeDefinition, 'title' | 'conceptIds'>[], relations: readonly ConceptRelation[] = [], requireAssignedPrerequisites = false): void {
   const firstIndex = new Map<string, number>();
   nodes.forEach((node, index) => {
     for (const cid of node.conceptIds ?? []) if (!firstIndex.has(cid)) firstIndex.set(cid, index);
   });
   const violations: string[] = [];
-  for (const r of relations) {
+  for (const [index, r] of relations.entries()) {
     if (r.type !== 'requires') continue;
     const fromAt = firstIndex.get(r.from), toAt = firstIndex.get(r.to);
+    if (requireAssignedPrerequisites && toAt === undefined) {
+      throw new ApplicationError('INVALID_ROUTE', `conceptRelations[${index}].to 先修概念 ${r.to} 未分配到任何节点（${r.from} requires ${r.to}）。`);
+    }
     if (fromAt !== undefined && toAt !== undefined && toAt > fromAt) {
       violations.push(`${r.from}（首次出现于第 ${fromAt + 1} 节）依赖 ${r.to}（首次出现于第 ${toAt + 1} 节）`);
     }

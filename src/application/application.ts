@@ -11,6 +11,7 @@ import { passed, progressOf } from '../domain/planning.ts';
 import { nodeStatusOf } from '../domain/types.ts';
 import { ApplicationError } from './errors.ts';
 import {prepareTeacher,selectTeacherContext} from './teacher-context.ts';
+import { FINISH_PROMPT } from '../domain/reports.ts';
 import { operationReceipt } from './operation-receipt.ts';
 
 export class TeachingApplication implements ApplicationApi {
@@ -304,7 +305,7 @@ export class TeachingApplication implements ApplicationApi {
     session.status = 'running';
     this.saveSession(session);
     this.activeRuns.set(session.id, { requestId, runId });
-    const messageText = input.type === 'session.finish' ? '用户请求结束本次节点教学并提交报告。'
+    const messageText = input.type === 'session.finish' ? FINISH_PROMPT
       : input.type === 'report.review' ? '请按每项标准和原始学生证据独立复核 assessment。真实失败和未检验报告同样可以接受；是否合并由程序比较复核结果与报告决定。' : input.text;
     this.emit(requestId, session.id, { type: 'run.started', runId });
     let partial='';
@@ -375,9 +376,11 @@ export class TeachingApplication implements ApplicationApi {
       if(partial && !this.retired.has(session.id))this.addMessage(session.id,{id:randomUUID(),runId,role:'assistant',text:partial,createdAt:new Date().toISOString(),trace:buildTrace(),incomplete:true});
       session.status = 'open';
       this.saveSession(session);
-      const message = error instanceof ApplicationError ? error.message : '本轮运行失败；工具结果可能已持久化，请查询报告和学习状态后重试。';
+      const report = input.type === 'session.finish' && !this.retired.has(session.id) ? this.learning?.reportForTeacher(session.id) : undefined;
+      const detail = error instanceof ApplicationError ? error.message : '本轮运行失败，请查询报告和学习状态。';
+      const message = report ? '报告已保存。' + detail : detail;
       this.emit(requestId, session.id, { type: 'run.failed', runId, code: 'RUNTIME_ERROR', message });
-      return error instanceof ApplicationError ? this.failure(requestId, error.code, error.message) : this.failure(requestId, 'RUNTIME_ERROR', message);
+      return this.failure(requestId, error instanceof ApplicationError ? error.code : 'RUNTIME_ERROR', message);
     } finally { this.activeRuns.delete(session.id);this.stoppedRuns.delete(runId); }
   }
 

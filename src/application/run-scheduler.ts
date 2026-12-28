@@ -7,15 +7,16 @@ export interface Task { id:string; sessionId:string; courseId:string; revision:n
 export class RunScheduler {
   private limit=2;
   private readonly running=new Map<string,Task>();
+  private readonly controllers = new Map<string, AbortController>();
   private readonly paused=new Set<string>();
   private readonly blocked=new Set<string>();
   private readonly executions=new Map<string,Promise<void>>();
   private disposed=false;
   private readonly store:SqliteLearningStore;
-  private readonly executeTask:(task:Task)=>Promise<unknown>;
-  private readonly abort:(id:string)=>Promise<void>;
+  private readonly executeTask:(task:Task, signal:AbortSignal)=>Promise<unknown>;
+  private readonly abort:(id:string, task?:Task)=>Promise<void>;
   private readonly emit:(task:Task)=>void;
-  constructor(store:SqliteLearningStore, executeTask:(task:Task)=>Promise<unknown>, abort:(id:string)=>Promise<void>, emit:(task:Task)=>void) {
+  constructor(store:SqliteLearningStore, executeTask:(task:Task, signal:AbortSignal)=>Promise<unknown>, abort:(id:string, task?:Task)=>Promise<void>, emit:(task:Task)=>void) {
     this.store=store;this.executeTask=executeTask;this.abort=abort;this.emit=emit;
     for(const t of this.list()) if(['running','queued','paused'].includes(t.status)) {t.status=t.status==='running'?'interrupted':'paused';this.paused.add(t.sessionId);this.save(t);}
   }
@@ -39,7 +40,8 @@ export class RunScheduler {
   async stop(id:string):Promise<void> {
     this.paused.add(id);
     for(const t of this.list().filter(t=>t.sessionId===id&&['queued','running'].includes(t.status))){t.status=t.status==='running'?'stopped':'paused';t.revision++;this.save(t);}
-    await this.abort(id);
+    this.controllers.get(id)?.abort(new ApplicationError('CLOSED', '任务已停止。'));
+    await this.abort(id, this.running.get(id));
   }
   async block(ids:string[]):Promise<void>{for(const id of ids)this.blocked.add(id);await Promise.all(ids.map(id=>this.stop(id)));for(const t of this.list().filter(t=>ids.includes(t.sessionId)&&['paused','queued'].includes(t.status))){t.status='cancelled';this.save(t);}}
   private pump():void {
@@ -47,13 +49,16 @@ export class RunScheduler {
     for(const t of this.list()) {
       if(this.running.size>=this.limit)break;
       if(t.status!=='queued'||this.paused.has(t.sessionId)||this.running.has(t.sessionId)||this.blocked.has(t.sessionId))continue;
+      const controller = new AbortController();
+      this.controllers.set(t.sessionId, controller);
       t.status='running';t.revision++;this.running.set(t.sessionId,t);this.save(t);
-      const p=Promise.resolve().then(()=>this.run(t));this.executions.set(t.sessionId,p);
+      const p=Promise.resolve().then(()=>this.run(t, controller.signal));this.executions.set(t.sessionId,p);
     }
   }
-  private async run(task:Task):Promise<void> {
+  private async run(task:Task, signal:AbortSignal):Promise<void> {
     try {
-      const result=await this.executeTask(structuredClone(task));
+      signal.throwIfAborted();
+      const result=await this.executeTask(structuredClone(task), signal);
       if(this.blocked.has(task.sessionId))return;
       const current=this.store.object<Task>('task',task.id);
       if(current?.status==='stopped')return;
@@ -61,9 +66,9 @@ export class RunScheduler {
       task.status=(result && typeof result==='object' && 'ok' in result && !result.ok)?'failed':'succeeded';
       if(task.status==='failed')this.pause(task.sessionId);
       task.revision++;this.save(task);
-    } catch {
-      if(!this.blocked.has(task.sessionId)&&this.store.object<Task>('task',task.id)?.status!=='stopped'){task.status='failed';task.result={error:'运行失败，请核对已生效业务结果后手动重试。'};task.revision++;this.pause(task.sessionId);this.save(task);}
-    } finally {this.running.delete(task.sessionId);this.executions.delete(task.sessionId);queueMicrotask(()=>this.pump());}
+    } catch (error) {
+      if(!this.blocked.has(task.sessionId)&&this.store.object<Task>('task',task.id)?.status!=='stopped'){task.status='failed';task.result=error instanceof ApplicationError ? {ok:false,error:{code:error.code,message:error.message}} : {error:'运行失败，请核对已生效业务结果后手动重试。'};task.revision++;this.pause(task.sessionId);this.save(task);}
+    } finally {this.controllers.delete(task.sessionId);this.running.delete(task.sessionId);this.executions.delete(task.sessionId);queueMicrotask(()=>this.pump());}
   }
   private pause(id:string):void {this.paused.add(id);for(const t of this.list().filter(t=>t.sessionId===id&&t.status==='queued')){t.status='paused';t.revision++;this.save(t);}}
   async idle():Promise<void>{while(this.executions.size)await Promise.all([...this.executions.values()]);}

@@ -1,6 +1,7 @@
 import { Type, type Static } from 'typebox';
 import { ConceptSubmissionSchema, deriveConceptOutcome } from './concepts.ts';
 import { Check } from 'typebox/value';
+import { describeSchemaErrors, validateCriteriaCoverage } from './validation.ts';
 import { LearningProcessSchema, type ReportPayload } from './reports.ts';
 
 const reason = Type.String({ minLength: 1, maxLength: 2000 });
@@ -41,13 +42,15 @@ export function assessmentOf(value: ReportPayload['criteria'][number]['outcome']
   return value === 'met' ? 'student_answer_meets_standard' : value === 'not_met' ? 'student_answer_below_standard' : 'no_student_answer';
 }
 export function submittedReport(input: unknown): ReportPayload {
-  if (!Check(SubmissionSchema, input)) throw new Error('提交报告格式无效。概念评估仅接受 facts，由系统计算 outcome。');
-  const conceptAssessments = input.conceptAssessments?.map(({ conceptId, facts, note, evidence }) => {
+  if (!Check(SubmissionSchema, input)) throw new Error('Invalid report payload: ' + describeSchemaErrors(SubmissionSchema, input) + '。概念评估仅接受 facts，由系统计算 outcome。');
+  const conceptAssessments = input.conceptAssessments?.map(({ conceptId, facts, note, evidence }, index) => {
+    const path = `conceptAssessments[${index}] (${conceptId})`;
     if (!facts.tested && (facts.answeredCorrectly || facts.independentTransferPassed)) {
-      throw new Error('未检验概念（tested=false）不能标为已答对或独立迁移通过');
+      const fields = (['answeredCorrectly', 'independentTransferPassed'] as const).filter(field => facts[field]);
+      throw new Error(`${path}.facts.${fields.join(' / facts.')}: 未检验概念（tested=false）不能标为已答对或独立迁移通过`);
     }
     if (facts.tested && evidence.length === 0) {
-      throw new Error('已检验概念（tested=true）必须提供至少 1 条原始学生作答引文');
+      throw new Error(`${path}.evidence: 已检验概念（tested=true）必须提供至少 1 条原始学生作答引文`);
     }
     return { conceptId, outcome: deriveConceptOutcome(facts), note, evidence: structuredClone(evidence), facts: { ...facts } };
   });
@@ -55,11 +58,17 @@ export function submittedReport(input: unknown): ReportPayload {
     ...(conceptAssessments !== undefined ? { conceptAssessments } : {}),
     ...(input.completionSummary?{completionSummary:input.completionSummary}:{}), ...(input.learningProcess?{learningProcess:input.learningProcess}:{}), criteria: input.criteria.map(({ assessment: value, ...item }) => ({ ...item, outcome: outcomeOf(value) })) };
 }
-export function auditDecision(report: ReportPayload, count: number, input: unknown): 'approve' | 'reject' {
-  if (!Check(AuditSchema, input)) throw new Error('Invalid report audit');
-  const indexes = input.criteria.map((item) => item.index).sort((a, b) => a - b);
-  if (indexes.length !== count || indexes.some((value, i) => value !== i)) throw new Error('Audit criteria coverage mismatch');
-  if((report.learningProcess?.length || report.conceptAssessments?.length) && input.processFaithful!==true)return 'reject';
+export function auditDecision(report: ReportPayload, count: number, input: unknown, requireProcessAnswer = false): 'approve' | 'reject' {
+  if (!Check(AuditSchema, input)) throw new Error('Invalid report audit: ' + describeSchemaErrors(AuditSchema, input));
+  if (!input.reason.trim()) throw new Error('Invalid report audit: reason 不能为空白。');
+  for (const [index, item] of input.criteria.entries()) {
+    if (!item.reason.trim()) throw new Error(`Invalid report audit: criteria[${index}].reason 不能为空白。`);
+  }
+  validateCriteriaCoverage(input.criteria, count, 'Audit criteria coverage mismatch');
+  if (report.learningProcess?.length || report.conceptAssessments?.length) {
+    if (requireProcessAnswer && input.processFaithful === undefined) throw new Error('Invalid report audit: 缺少 processFaithful，请核验 learningProcess / conceptAssessments 后填写 true 或 false。');
+    if (!input.processFaithful) return 'reject';
+  }
   return input.criteria.every((item) => report.criteria.find((original) => original.index === item.index)?.outcome === outcomeOf(item.assessment)) ? 'approve' : 'reject';
 }
 

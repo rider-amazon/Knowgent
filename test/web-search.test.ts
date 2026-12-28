@@ -138,3 +138,51 @@ describe('multi-engine web search and safe web_fetch', () => {
     await app.dispose();
   });
 });
+
+describe('联网工具错误诊断和取消', () => {
+  it.each([
+    [401, /401.*鉴权失败/], [403, /403.*鉴权失败/],
+    [429, /429.*建议稍后重试.*Retry-After: 42/],
+    [404, /404.*资源或接口不存在/], [503, /503.*建议稍后重试/],
+  ] as const)('搜索与抓取分类 HTTP %s', async (status, message) => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, { status, headers: { 'Retry-After': '42' } }));
+    await expect(runWebSearch('exa', '课程', { apiKey: 'test-key' })).rejects.toThrow(message);
+    await expect(runWebFetch('https://example.org/page')).rejects.toThrow(message);
+  });
+
+  it('区分空结果、异常 JSON/响应结构和上游超时', async () => {
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify({ results: [] })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ results: [{ url: 0 }] })))
+      .mockResolvedValueOnce(new Response('<html>故障</html>'))
+      .mockResolvedValueOnce(new Response('invalid JSON', { headers: { 'content-type': 'application/json' } }))
+      .mockRejectedValueOnce(new DOMException('deadline', 'TimeoutError'));
+    const search = () => runWebSearch('exa', '课程', { apiKey: 'test-key' });
+    await expect(search()).resolves.toMatchObject({ results: [] });
+    await expect(search()).rejects.toThrow(/响应解析失败/);
+    await expect(search()).rejects.toThrow(/响应解析失败/);
+    await expect(runWebFetch('https://example.org/data')).rejects.toThrow(/响应解析失败/);
+    await expect(search()).rejects.toThrow(/超时.*建议稍后重试/);
+  });
+
+  it('外部取消立即到达搜索和抓取的 fetch 信号', async () => {
+    const signals: AbortSignal[] = [];
+    const mock = vi.spyOn(globalThis, 'fetch').mockImplementation((_url, init) => new Promise((_resolve, reject) => {
+      const signal = init!.signal!;
+      signals.push(signal);
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    }));
+    const controller = new AbortController();
+    const search = runWebSearch('tavily', '课程', { apiKey: 'test-key', signal: controller.signal });
+    const page = runWebFetch('https://example.org/data', controller.signal);
+    expect(signals).toHaveLength(2);
+    const results = Promise.allSettled([search, page]);
+    controller.abort();
+    expect(signals.every(signal => signal.aborted)).toBe(true);
+    for (const result of await results) {
+      expect(result).toMatchObject({ status: 'rejected', reason: { code: 'CLOSED', message: expect.stringContaining('已取消') } });
+    }
+    await expect(runWebFetch('https://example.org/data', controller.signal)).rejects.toMatchObject({ code: 'CLOSED' });
+    expect(mock).toHaveBeenCalledTimes(2);
+  });
+});

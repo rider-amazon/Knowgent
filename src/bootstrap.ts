@@ -35,7 +35,7 @@ export function createLearningApplication(dataRoot = defaultDataRoot(), options:
     states: [{ nodeId: 'loop', status: '未开始', revision: 0 }],
   });
   const runtime = new PiLearningRuntime(join(dataRoot, 'pi'), (id) => store.sessions().find((record) => record.view.id === id)?.reference, options.model);
-  const learning = new ReportCoordinator(store, (id, entryId) => runtime.readOriginal(id, entryId));
+  const learning = new ReportCoordinator(store, (id, entryId) => runtime.readOriginal(id, entryId, true));
   const planning = new CoursePlanning(store, options.planner ?? new PiCoursePlanner(join(dataRoot, 'pi'), options.model));
   return new TeachingApplication(store, runtime, { persistence: store, learning, planning });
 }

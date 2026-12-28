@@ -40,8 +40,8 @@ export interface DocumentTools {
   view(path: string, opts?: { page?: number; slide?: number }): Promise<{ text: string; image?: { data: string; mimeType: string } }>;
 }
 export interface WebTools {
-  search(query: string, count?: number): Promise<unknown>;
-  fetch(url: string): Promise<unknown>;
+  search(query: string, count?: number, signal?: AbortSignal): Promise<unknown>;
+  fetch(url: string, signal?: AbortSignal): Promise<unknown>;
 }
 export interface RuntimeBindings {
   readLearningProcess?(nodeId:string):unknown;
@@ -49,7 +49,7 @@ export interface RuntimeBindings {
   presentExercise?(input: unknown, runId?: string): unknown;
   plan?(input: unknown): Promise<unknown>;
   propose?(input: unknown): Promise<unknown>;
-  readFile?(path: string): Promise<{text:string;path:string}>;
+  readFile?(path: string): Promise<{text:string;path:string;truncated?:true}>;
   listFiles?(subpath?: string): Promise<unknown>;
   documents?: DocumentTools;
   web?: WebTools;
@@ -61,7 +61,7 @@ export interface RuntimeOpenOptions { reference?: RuntimeReference; bindings?: R
 export type RuntimeSendOptions = { runId?: string } & (
   { mode?: undefined } | { mode: 'finish' } | { mode: 'review'; context: ReportReviewContext }
 );
-export interface OriginalMessage { role: 'user' | 'assistant' | 'other'; text: string }
+export interface OriginalMessage { role: 'user' | 'assistant' | 'other'; text: string; turn?: number; teacherPrompt?: string }
 export interface LearningCoordinator {
   register(session: StoredSession): void;
   bindings(sessionId: string): RuntimeBindings;

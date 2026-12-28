@@ -2,6 +2,8 @@ import { Type, type Static } from 'typebox';
 import { ConceptAssessmentSchema } from './concepts.ts';
 import type { NodeStateView } from './types.ts';
 
+export const FINISH_PROMPT = '用户请求结束本次节点教学并提交报告。';
+
 export const LearningProcessSchema = Type.Array(Type.Object({
   topic: Type.String({minLength:1,maxLength:2000}),
   observation: Type.String({minLength:1,maxLength:4000}),
@@ -23,6 +25,16 @@ export const ReportPayloadSchema = Type.Object({
   }, { additionalProperties: false }), { minItems: 1, maxItems: 30 }),
 }, { additionalProperties: false });
 export type ReportPayload = Static<typeof ReportPayloadSchema>;
+export function* reportEvidence(payload: ReportPayload) {
+  for (const field of ['criteria', 'learningProcess', 'conceptAssessments'] as const) {
+    for (const [index, item] of (payload[field] ?? []).entries()) {
+      for (const [position, ref] of item.evidence.entries()) {
+        yield { path: `${field}[${index}].evidence[${position}]`, ref };
+      }
+    }
+  }
+}
+
 export interface TeachingReport {
   id: string;
   courseId: string;
@@ -49,6 +61,7 @@ export interface ReportReviewContext {
   report: TeachingReport;
   criteria: string[];
   evidence: Array<{ entryId: string; text: string }>;
+  surroundingContext?: Array<{ entryId: string; turn?: number; teacherPrompt?: string }>;
 }
 
 export function stateFromReport(before: NodeStateView, payload: ReportPayload): NodeStateView {

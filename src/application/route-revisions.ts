@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { Check } from 'typebox/value';
-import { CanvasSchema, orderedNodes, type Canvas } from '../domain/route-editor.ts';
-import { validateConceptOrder, validateConcepts } from '../domain/concepts.ts';
+import { CanvasSchema, orderedNodes, validateReferenceQuotes, type Canvas } from '../domain/route-editor.ts';
+import { validateConcepts } from '../domain/concepts.ts';
+import { describeSchemaErrors } from '../domain/validation.ts';
 import type { NodeStateView, RouteView } from '../domain/types.ts';
 import { passed, progressOf } from '../domain/planning.ts';
 import type { SqliteLearningStore } from '../adapters/sqlite-learning-store.ts';
@@ -18,16 +19,21 @@ export class RouteRevisions {
   }
   get(courseId: string, target: 'draft'|'proposal'): Editor | undefined { return this.store.object('editor',`${courseId}:${target}`); }
   save(courseId: string, target: 'draft'|'proposal', revision: number, value: unknown): Editor {
-    if (!Check(CanvasSchema,value)) throw new ApplicationError('INVALID_INPUT','编辑稿格式错误。');
-    const nodeConceptIds = value.nodes.flatMap(node => node.conceptIds ?? []);
-    if (value.concepts?.length || value.conceptRelations?.length || nodeConceptIds.length) {
-      validateConcepts(value.concepts ?? [], value.conceptRelations ?? [], nodeConceptIds);
-      validateConceptOrder(value.nodes, value.conceptRelations ?? []);
-    }
+    return this.saveCanvas(courseId, target, revision, value, false);
+  }
+  propose(courseId: string, target: 'draft'|'proposal', revision: number, value: unknown): Editor {
+    return this.saveCanvas(courseId, target, revision, value, true);
+  }
+  private saveCanvas(courseId: string, target: 'draft'|'proposal', revision: number, value: unknown, agentProposal: boolean): Editor {
+    if (!Check(CanvasSchema, value)) throw new ApplicationError('INVALID_INPUT', '编辑稿格式错误：' + describeSchemaErrors(CanvasSchema, value));
     if (!this.store.course(courseId)) throw new ApplicationError('NOT_FOUND','教学不存在。');
     const materials = this.store.planning(courseId)?.input.materials ?? '';
-    if (value.nodes.some(node => node.referenceQuotes?.some(q => !q.trim() || !materials.includes(q)))) {
-      throw new ApplicationError('INVALID_ROUTE', '节点 referenceQuotes 必须逐字来自 plan_learning 保存的 materials；无参考资料时请省略 referenceQuotes。');
+    if (agentProposal) orderedNodes(value, materials, true);
+    else {
+      validateConcepts(value.concepts, value.conceptRelations, value.nodes.flatMap(node => node.conceptIds ?? []));
+      for (const [index, node] of value.nodes.entries()) {
+        validateReferenceQuotes(node, `nodes[${index}] (${node.id})`, materials);
+      }
     }
     return this.store.transaction(()=>{
       const old=this.get(courseId,target);

@@ -24,6 +24,14 @@ describe('模型观察与报告可信度的独立契约', () => {
       expect(() => auditDecision(payload('not_tested'), 1, { criteria, reason: '审查' })).toThrow();
     }
   });
+  it('审查错误提供具体字段路径、重复项、越界项和缺失索引', () => {
+    const item = { index: 0, assessment: 'no_student_answer', reason: '未作答' };
+    expect(() => auditDecision(payload('not_tested'), 2, { criteria: [item, item, { ...item, index: 3 }], reason: '审查' }))
+      .toThrow(/criteria\[1\]\.index=0 重复.*criteria\[2\]\.index=3 越界.*缺少标准索引 1/);
+    expect(() => auditDecision(payload('not_tested'), 1, { criteria: [{ ...item, reason: 5 }], reason: '审查' }))
+      .toThrow(/Invalid report audit:.*criteria\[0\]\.reason/);
+  });
+
   it('不接受把通过／拒绝当成逐项复核，或混用旧的模型提交格式', () => {
     expect(() => auditDecision(payload('met'), 1, { decision: 'approve', reason: '学生通过' })).toThrow();
     expect(() => submittedReport(payload('met'))).toThrow();

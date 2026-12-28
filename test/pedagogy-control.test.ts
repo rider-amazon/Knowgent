@@ -91,3 +91,62 @@ describe('T7 原始学生消息证据核对', () => {
     expect(auditDecision(report.payload, 1, { ...audit, processFaithful: true })).toBe('approve');
   });
 });
+
+describe('报告证据诊断与审查时间序', () => {
+  it('在三个报告区域分别定位缺失 ID、教师消息及不匹配的引文', async () => {
+    const { coordinator, saveReport } = reportFixture();
+    const payload = structuredClone(report.payload);
+    payload.criteria[0].evidence = [{ entryId: 'missing', quote: '答案' }];
+    payload.learningProcess = [{ topic: '知识点', observation: '有过程', evidence: [{ entryId: 'teacher-message', quote: '先试一下' }] }];
+    payload.conceptAssessments![0].evidence = [{ entryId: 'early', quote: '伪造的句子' }];
+    await expect(coordinator.bindings('teacher').submitReport(payload)).rejects.toThrow(
+      /Invalid evidence reference.*criteria\[0\]\.evidence\[0\].*entryId=missing.*entryId 不存在.*learningProcess\[0\]\.evidence\[0\].*entryId=teacher-message.*不是学生消息.*conceptAssessments\[0\]\.evidence\[0\].*entryId=early.*逐字子串.*早期的学生原始回答.*read_observations/,
+    );
+    expect(saveReport).not.toHaveBeenCalled();
+  });
+
+  it('审查按对话顺序返回去重的全文，并附最近的教师提示', async () => {
+    const { coordinator, saveReport } = reportFixture();
+    const payload = structuredClone(report.payload);
+    payload.criteria[0].evidence = [{ entryId: 'late', quote: '后续' }, { entryId: 'early', quote: '早期' }];
+    payload.conceptAssessments![0].evidence = [{ entryId: 'early', quote: '原始回答' }];
+    const saved = await coordinator.bindings('teacher').submitReport(payload);
+    expect(saveReport).toHaveBeenCalledOnce();
+    expect(await coordinator.reviewContext('main', saved.id)).toMatchObject({
+      evidence: [{ entryId: 'early', text: '早期的学生原始回答' }, { entryId: 'late', text: '后续的学生独立答案' }],
+      surroundingContext: [{ entryId: 'early', turn: 2, teacherPrompt: '先试一下' }, { entryId: 'late', turn: 5, teacherPrompt: '请给一个新例子' }],
+    });
+  });
+
+  it('概念评估拒绝重复、未知或属于后续节点的 ID', async () => {
+    const { coordinator } = reportFixture();
+    const concept = { ...report.payload.conceptAssessments![0], evidence: [{ entryId: 'early', quote: '原始回答' }] };
+    const payload = { ...report.payload, criteria: [{ ...report.payload.criteria[0], evidence: concept.evidence }] };
+    for (const [items, pattern] of [
+      [[concept, concept], /conceptAssessments\[1\]\.conceptId 重复：a/],
+      [[{ ...concept, conceptId: 'unknown' }], /conceptAssessments\[0\]\.conceptId 未定义：unknown/],
+      [[{ ...concept, conceptId: 'd' }], /conceptAssessments\[0\]\.conceptId 超出当前及前序节点范围：d/],
+    ] as const) {
+      await expect(coordinator.bindings('teacher').submitReport({ ...payload, conceptAssessments: items })).rejects.toThrow(pattern);
+    }
+  });
+});
+
+function reportFixture() {
+  const records: StoredSession[] = [
+    { view: { id: 'teacher', courseId: course.id, role: 'teacher', nodeId: 'n1', routeVersion: 1, status: 'open' }, stateRevision: 0, spec: { role: 'teacher', course } },
+    { view: { id: 'main', courseId: course.id, role: 'main', routeVersion: 1, status: 'open' }, spec: { role: 'main', course } },
+  ];
+  let saved: typeof report | undefined;
+  const saveReport = vi.fn((value: typeof report) => { saved = value; });
+  const store = {
+    sessions: () => records, route: () => route, reports: () => saved ? [saved] : [], report: () => saved,
+    transaction: <T>(fn: () => T) => fn(), saveReport,
+  } as unknown as LearningStore;
+  const messages: Record<string, OriginalMessage> = {
+    early: { role: 'user', text: '早期的学生原始回答', turn: 2, teacherPrompt: '先试一下' },
+    late: { role: 'user', text: '后续的学生独立答案', turn: 5, teacherPrompt: '请给一个新例子' },
+    'teacher-message': { role: 'assistant', text: '先试一下' },
+  };
+  return { coordinator: new ReportCoordinator(store, async (_id, entryId) => messages[entryId]), saveReport };
+}

@@ -1,7 +1,5 @@
-import { validateConcepts } from '../domain/concepts.ts';
 import { randomUUID } from 'node:crypto';
-import { Check } from 'typebox/value';
-import { DraftSchema, progressOf } from '../domain/planning.ts';
+import { validateDraft, progressOf } from '../domain/planning.ts';
 import type { Draft, LearningRequest, PlanningView } from '../domain/planning.ts';
 import type { RouteView } from '../domain/types.ts';
 import type { CoursePlanner, PlanningCoordinator, PlanningStore } from './planning-ports.ts';
@@ -52,18 +50,9 @@ export class CoursePlanning implements PlanningCoordinator {
       this.store.savePlanning(plan); return plan;
     });
   }
-  private draft(id: string, proposal: unknown, previous?: RouteView): RouteView {
-    if (!Check(DraftSchema, proposal)) throw new ApplicationError('INVALID_ROUTE', '模型或编辑结果不符合路线结构，未保存。');
-    validateConcepts(proposal.concepts, proposal.conceptRelations, proposal.nodes.flatMap(node => node.conceptIds ?? []));
-    const seen = new Set<string>(); const ids = new Map<string, string>();
-    const materials = this.get(id).input.materials ?? '';
-    for (const node of proposal.nodes) {
-      if (seen.has(node.key) || (node.dependencies ?? []).some((dependency) => !seen.has(dependency))) {
-        throw new ApplicationError('INVALID_ROUTE', '节点键必须唯一，依赖只能指向前面的节点。');
-      }
-      if ((node.referenceQuotes ?? []).some((quote) => !materials.includes(quote))) throw new ApplicationError('INVALID_ROUTE', '节点引用必须来自用户提供的文本资料。');
-      seen.add(node.key); ids.set(node.key, previous?.nodes.find((item) => item.key === node.key)?.id ?? randomUUID());
-    }
+  private draft(id: string, input: unknown, previous?: RouteView, agentProposal = false): RouteView {
+    const proposal = validateDraft(input, this.get(id).input.materials ?? '', agentProposal);
+    const ids = new Map(proposal.nodes.map(node => [node.key, previous?.nodes.find(item => item.key === node.key)?.id ?? randomUUID()]));
     return { courseId: id, version: 1, status: 'draft', revision: (previous?.revision ?? 0) + 1,
       ...(proposal.concepts ? { concepts: structuredClone(proposal.concepts) } : {}),
       ...(proposal.conceptRelations ? { conceptRelations: structuredClone(proposal.conceptRelations) } : {}),
@@ -71,13 +60,15 @@ export class CoursePlanning implements PlanningCoordinator {
       nodes: proposal.nodes.map((node) => ({ id: ids.get(node.key)!, key: node.key, ...(node.conceptIds ? { conceptIds: [...node.conceptIds] } : {}), title: node.title, goal: node.goal, criteria: [...node.criteria], dependencies: (node.dependencies ?? []).map((dependency) => ids.get(dependency)!), ...(node.referenceQuotes?.length ? { referenceQuotes: [...node.referenceQuotes] } : {}) })),
     };
   }
-  async generate(id: string, revision: number, planner:CoursePlanner=this.planner): Promise<RouteView> {
+  async generate(id: string, revision: number, planner:CoursePlanner=this.planner, signal?: AbortSignal): Promise<RouteView> {
+    signal?.throwIfAborted();
     const plan = this.editable(id); this.checkRevision(plan.revision, revision);
     if (plan.questions.length) throw new ApplicationError('NEEDS_CLARIFICATION', '请先补齐基础与目标深度。');
-    const proposal = await planner.generate(structuredClone(plan.input));
+    const proposal = await planner.generate(structuredClone(plan.input), signal);
     return this.store.transaction(() => {
+      signal?.throwIfAborted();
       const current = this.editable(id); this.checkRevision(current.revision, revision);
-      const route = this.draft(id, proposal, this.store.route(id));
+      const route = this.draft(id, proposal, this.store.route(id), true);
       this.store.saveCourse({ ...this.store.course(id)!, fixture: planner.fixture });
       this.store.saveRoute(route); this.store.archiveRoute(route);
       this.store.savePlanning({ ...current, status: 'draft', revision: current.revision + 1 });

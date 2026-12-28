@@ -18,11 +18,11 @@ import { ReportCoordinator } from './report-coordinator.ts';
 import { CoursePlanning } from './course-planning.ts';
 import { RouteRevisions } from './route-revisions.ts';
 import { RunScheduler, type Task } from './run-scheduler.ts';
-import { FileAccess } from './file-access.ts';
+import { FileAccess, FileAuthorizationRequired } from './file-access.ts';
 import { LocalSettings } from './settings.ts';
 import { ApplicationError } from './errors.ts';
 import type { ModelSelection } from './planning-ports.ts';
-import type { RuntimeBindings } from './learning-ports.ts';
+import type { OriginalMessage, RuntimeBindings } from './learning-ports.ts';
 import { LearningRequestSchema } from '../domain/planning.ts';
 import { inside, resolvedFile, tree } from '../adapters/local-files.ts';
 import { previewDocument } from '../adapters/document-engine.ts';
@@ -38,6 +38,8 @@ export class TeachingBackend {
   private readonly listeners=new Set<(event:BackendEvent)=>void>();private readonly events:BackendEvent[]=[];
   private sequence=0;private closed=false;private readonly inflight=new Map<string,{hash:string;promise:Promise<unknown>}>();
   private readonly connectionTestKeys=new Map<string,string>();
+  private readonly pendingReviewRuns = new Map<string, Promise<void>>();
+  private readonly reviewRecovery: Promise<void>;
   constructor(root:string, options:{model?:ModelSelection}={}) {
     this.root=root;
     this.store=new SqliteLearningStore(join(root,'teaching.sqlite'),{course:{id:'demo',title:'离线示例',goal:'学习 Python 循环基础',depth:'基础',fixture:true},route:{courseId:'demo',version:1,status:'frozen',nodes:[{id:'loop',title:'循环求和',goal:'计算循环求和',criteria:['正确计算 sum(range(4)) 的结果']}]},states:[{nodeId:'loop',status:'未开始',revision:0}]});
@@ -46,14 +48,18 @@ export class TeachingBackend {
     this.runtime=new PiLearningRuntime(join(root,'pi'),id=>this.store.sessions().find(s=>s.view.id===id)?.reference,options.model ?? this.settings.get().model);
     this.files=new FileAccess(this.store,root,()=>this.settings.get().permissionMode??'auto');this.revisions=new RouteRevisions(this.store);
     this.planning=new CoursePlanning(this.store,new PiCoursePlanner(join(root,'pi'),options.model ?? this.settings.get().model));
-    this.core=new TeachingApplication(this.store,this.runtime,{persistence:this.store,planning:this.planning,learning:new ReportCoordinator(this.store,async(id,entry)=>this.store.object<Array<{entryId:string;role:'user';text:string}>>('report-evidence',id)?.find(e=>e.entryId===entry)??await this.runtime.readOriginal(id,entry)),bindings:id=>this.bindings(id)});
+    this.core=new TeachingApplication(this.store,this.runtime,{persistence:this.store,planning:this.planning,learning:new ReportCoordinator(this.store,async(id,entry)=>this.store.object<Array<OriginalMessage & {entryId:string}>>('report-evidence',id)?.find(e=>e.entryId===entry)??await this.runtime.readOriginal(id,entry, true)),bindings:id=>this.bindings(id)});
     this.core.subscribe(e=>this.publish(e.type,e));
-    this.scheduler=new RunScheduler(this.store,t=>this.run(t),id=>this.core.stop(id),t=>{
+    this.scheduler=new RunScheduler(this.store,(task, signal)=>this.run(task, signal),async (id, task)=>{
+      await this.core.stop(id);
+      if (task?.command.type === 'session.finish') await this.queuePendingReview(task);
+    },t=>{
       if(t.sessionId==='$connection-test'&&t.status!=='queued'&&t.status!=='running'&&typeof t.command.requestId==='string')this.connectionTestKeys.delete(t.command.requestId);
       this.publish('task.changed',{task:t});
     });
     this.scheduler.setLimit(this.settings.get().concurrency);
     for(const course of this.store.courses())if(this.store.object('deleting',course.id))this.core.retire(this.store.sessions().filter(s=>s.view.courseId===course.id).map(s=>s.view.id));
+    this.reviewRecovery = this.recoverPendingReviews();
   }
   private publish(type:string,data:object):void {const event:BackendEvent={...data,type,sequence:++this.sequence,instanceId:this.instanceId};this.events.push(event);if(this.events.length>10000)this.events.shift();for(const l of this.listeners)try{l(structuredClone(event));}catch{/* display failure isolated */}}
   subscribe(listener:(e:BackendEvent)=>void):()=>void{this.listeners.add(listener);return()=>{this.listeners.delete(listener);};}
@@ -64,24 +70,24 @@ export class TeachingBackend {
     let planningRevision=atOpen?this.store.planning(atOpen.view.courseId)?.revision:undefined;
     const openedVersion=atOpen?this.store.route(atOpen.view.courseId)?.version??0:0;
     const editorRevisions={draft:atOpen?this.revisions.get(atOpen.view.courseId,'draft')?.revision??0:0,proposal:atOpen?this.revisions.get(atOpen.view.courseId,'proposal')?.revision??0:0};
-    const wrapFileOp=<T>(path:string,fn:()=>Promise<T>)=>fn().catch(e=>{if(e instanceof ApplicationError&&e.code==='FORBIDDEN'){const s=this.session(id);this.card('file.authorization',{sessionId:id,courseId:s.view.courseId,path});}throw e;});
-    return {readFile:async path=>wrapFileOp(path,()=>this.files.read(id,path)),
+    const wrapFileOp=<T>(fn:()=>Promise<T>)=>fn().catch(e=>{if(e instanceof FileAuthorizationRequired){const s=this.session(id);this.card('file.authorization',{sessionId:id,courseId:s.view.courseId,path:e.path});}throw e;});
+    return {readFile:async path=>wrapFileOp(()=>this.files.read(id,path)),
       listFiles:async subpath=>this.files.list(id,subpath),
       documents:{
-        info:async path=>wrapFileOp(path,()=>this.files.info(id,path)),
-        search:async(path,query,maxHits)=>wrapFileOp(path,()=>this.files.search(id,path,query,maxHits)),
-        read:async(path,opts)=>wrapFileOp(path,()=>this.files.readRange(id,path,opts)),
-        view:async(path,opts)=>wrapFileOp(path,()=>this.files.view(id,path,opts)),
+        info:async path=>wrapFileOp(()=>this.files.info(id,path)),
+        search:async(path,query,maxHits)=>wrapFileOp(()=>this.files.search(id,path,query,maxHits)),
+        read:async(path,opts)=>wrapFileOp(()=>this.files.readRange(id,path,opts)),
+        view:async(path,opts)=>wrapFileOp(()=>this.files.view(id,path,opts)),
       },
       web:{
-        search:async(query,count)=>this.settings.webSearch(query,count),
-        fetch:async url=>this.settings.webFetch(url),
+        search:async(query,count,signal)=>this.settings.webSearch(query,count,signal),
+        fetch:async(url,signal)=>this.settings.webFetch(url,signal),
       },
       presentExercise: (input, runId) => {
         const s = this.session(id);
         if (s.view.role !== 'teacher') throw new ApplicationError('FORBIDDEN', '仅教师会话可出示交互题卡。');
         const pending = this.exercises(id).find(item => item.status === 'pending');
-        if (pending) throw new ApplicationError('CONFLICT', `当前会话还有未作答且未跳过的交互题卡（ID: ${pending.id}），请先回应学生疑问或等待学生作答/跳过，不要连续出示新题。`);
+        if (pending) throw new ApplicationError('CONFLICT', `当前会话还有未作答且未跳过的交互题卡（ID: ${pending.id}），本轮不可重试，请先用文字回应学生并等待其作答或跳过。`);
         const exercise = validateExerciseSpec(input);
         const record: ExerciseRecord = {
           id: randomUUID(), sessionId: id, courseId: s.view.courseId, runId,
@@ -94,7 +100,7 @@ export class TeachingBackend {
       suggestFinish:()=>{const s=this.session(id);if(s.view.role!=='teacher')throw new ApplicationError('FORBIDDEN','仅teacher可建议收尾。');return this.card('teaching.finish-suggested',{sessionId:id,courseId:s.view.courseId});},
       readMainContext:()=>{const s=this.session(id);if(s.view.role!=='main')throw new ApplicationError('FORBIDDEN','仅main可读整体规划。');const c=this.course(s.view.courseId),r=this.store.route(c.id),states=this.store.states(c.id);return {goal:c.goal,depth:c.depth,route:r,planning:this.store.planning(c.id),proposal:this.revisions.get(c.id,'proposal'),notifications:this.store.objects<{courseId:string}>('notification').filter(n=>n.courseId===c.id),nodes:(r?.nodes??[]).map(n=>({title:n.title,...nodeStatusOf(states.find(s=>s.nodeId===n.id))}))};},
       plan:async input=>{const s=this.session(id);if(s.view.role!=='main')throw new ApplicationError('FORBIDDEN','仅main可更新需求。');if(!Check(Type.Partial(LearningRequestSchema),input))throw new ApplicationError('INVALID_INPUT','需求格式无效。');const p=this.planning.get(s.view.courseId);if(planningRevision!==undefined&&p.revision!==planningRevision)throw new ApplicationError('CONFLICT','需求在模型运行期间已更新。');const result=this.planning.clarify(p.courseId,p.revision,input);planningRevision=result.revision;return result;},
-      propose:async input=>{const s=this.session(id);if(s.view.role!=='main')throw new ApplicationError('FORBIDDEN','仅main可提案。');const courseId=s.view.courseId,target=this.store.route(courseId)?.status==='frozen'?'proposal':'draft';if((this.store.route(courseId)?.version??0)!==openedVersion)throw new ApplicationError('CONFLICT','正式路线在模型运行期间已更新。');const e=this.revisions.save(courseId,target,editorRevisions[target],input);editorRevisions[target]=e.revision;const canvas=e.history[e.cursor];this.card('route',{sessionId:id,courseId,target,revision:e.revision,title:canvas.title,nodeCount:canvas.nodes.length});return e;}};
+      propose:async input=>{const s=this.session(id);if(s.view.role!=='main')throw new ApplicationError('FORBIDDEN','仅main可提案。');const courseId=s.view.courseId,target=this.store.route(courseId)?.status==='frozen'?'proposal':'draft';if((this.store.route(courseId)?.version??0)!==openedVersion)throw new ApplicationError('CONFLICT','正式路线在模型运行期间已更新。');const e=this.revisions.propose(courseId,target,editorRevisions[target],input);editorRevisions[target]=e.revision;const canvas=e.history[e.cursor];this.card('route',{sessionId:id,courseId,target,revision:e.revision,title:canvas.title,nodeCount:canvas.nodes.length});return e;}};
   }
   private exercises(sessionId: string): ExerciseRecord[] {
     return this.store.objects<ExerciseRecord>('exercise').filter(record => record.sessionId === sessionId)
@@ -102,7 +108,46 @@ export class TeachingBackend {
   }
 
   private card(type:string,data:{sessionId:string;courseId:string;[key:string]:unknown}){const card={id:randomUUID(),type,...data};this.store.put('card',card.id,data.courseId,card);this.publish('card.created',{card,...data});return card;}
-  private async run(task:Task):Promise<unknown> {
+  private async recoverPendingReviews(): Promise<void> {
+    const tasks = this.scheduler.list();
+    const scheduledReports = new Set(tasks.filter(task => task.command.type === 'report.review').map(task => task.command.reportId));
+    for (const task of tasks) {
+      if (task.command.type !== 'session.finish' || !['interrupted', 'stopped', 'failed', 'succeeded'].includes(task.status)) continue;
+      const report = this.store.reports(task.courseId).find(item => item.teacherId === task.sessionId);
+      if (report?.status !== 'pending' || scheduledReports.has(report.id)) continue;
+      scheduledReports.add(report.id);
+      await this.queuePendingReview(task).catch(() => {});
+    }
+  }
+
+  private async queuePendingReview(task: Task): Promise<void> {
+    if (this.closed || this.store.isSessionBlocked(task.sessionId, task.courseId)) return;
+    const report = this.store.reports(task.courseId).find(item => item.teacherId === task.sessionId);
+    if (report?.status !== 'pending') return;
+    const inFlight = this.pendingReviewRuns.get(report.id);
+    if (inFlight) return inFlight;
+    const pending = this.scheduleReview(task, report.id);
+    this.pendingReviewRuns.set(report.id, pending);
+    try { await pending; }
+    finally { this.pendingReviewRuns.delete(report.id); }
+  }
+
+  private async scheduleReview(task: Task, reportId: string): Promise<void> {
+    let main = this.store.sessions().filter(item => item.view.courseId === task.courseId && item.view.role === 'main'
+      && item.view.status !== 'closed' && !this.store.isSessionBlocked(item.view.id, task.courseId)).at(-1)?.view;
+    if (!main) {
+      const opened = await this.core.execute({type:'session.open-main', courseId:task.courseId});
+      if (opened.ok && opened.data.kind === 'session') main = opened.data.session;
+    }
+    if (!main || this.closed || this.store.isSessionBlocked(task.sessionId, task.courseId)
+      || this.store.isSessionBlocked(main.id, task.courseId) || this.store.report(reportId)?.status !== 'pending') return;
+    if (!this.scheduler.list().some(item => item.command.type === 'report.review' && item.command.reportId === reportId
+      && ['queued', 'running', 'paused'].includes(item.status))) {
+      this.scheduler.enqueue(main.id, task.courseId, {type:'report.review', sessionId:main.id, reportId}, task.model);
+    }
+  }
+
+  private async run(task:Task, signal:AbortSignal):Promise<unknown> {
     if(task.command.type==='settings.test'){
       try{
         const requestId=String(task.command.requestId),apiKey=this.connectionTestKeys.get(requestId);
@@ -112,21 +157,16 @@ export class TeachingBackend {
       }
       catch(error){return {ok:false,error:{message:error instanceof ApplicationError?error.message:'连接测试失败，请检查密钥、模型权限或网络。'}};}
     }
-    if(task.command.type==='route.generate'){this.session(task.sessionId);const route=await this.planning.generate(task.courseId,Number(task.command.expectedRevision),new PiCoursePlanner(join(this.root,'pi'),task.model));this.card('route',{sessionId:task.sessionId,courseId:task.courseId,target:'legacy-draft',revision:route.revision,title:route.title,nodeCount:route.nodes.length});return {ok:true,data:{route}};}
+    if(task.command.type==='route.generate'){this.session(task.sessionId);const route=await this.planning.generate(task.courseId,Number(task.command.expectedRevision),new PiCoursePlanner(join(this.root,'pi'),task.model),signal);signal.throwIfAborted();this.card('route',{sessionId:task.sessionId,courseId:task.courseId,target:'legacy-draft',revision:route.revision,title:route.title,nodeCount:route.nodes.length});return {ok:true,data:{route}};}
     this.session(task.sessionId);
     if(task.command.type==='report.review'){const report=this.store.reports(task.courseId).find(r=>r.id===task.command.reportId);if(report&&report.status!=='pending')return {ok:true,data:{kind:'report',report}};}
     await this.core.releaseRuntime(task.sessionId);this.runtime.select(task.sessionId,task.model);
     if(this.store.object<Task>('task',task.id)?.status!=='running')return {ok:false,error:{code:'CLOSED',message:'任务已停止。'}};
-    const result=await this.core.execute(task.command);
-    if(result.ok&&task.command.type==='session.finish') {
-      const report=this.store.reports(task.courseId).find(r=>r.teacherId===task.sessionId);
-      if(report?.status==='pending'){
-        let main=this.store.sessions().filter(s=>s.view.courseId===task.courseId&&s.view.role==='main'&&s.view.status!=='closed'&&!this.store.isSessionBlocked(s.view.id,s.view.courseId)).at(-1)?.view;
-        if(!main){const opened=await this.core.execute({type:'session.open-main',courseId:task.courseId});if(opened.ok&&opened.data.kind==='session')main=opened.data.session;}
-        if(main&&!this.scheduler.list().some(t=>t.command.type==='report.review'&&t.command.reportId===report.id&&['queued','running','paused'].includes(t.status)))this.scheduler.enqueue(main.id,task.courseId,{type:'report.review',sessionId:main.id,reportId:report.id},task.model);
-      }
+    try {
+      return await this.core.execute(task.command);
+    } finally {
+      if (task.command.type === 'session.finish') await this.queuePendingReview(task);
     }
-    return result;
   }
   async execute(input:unknown):Promise<unknown> {
     if(this.closed)return {ok:false,error:{code:'DISPOSED',message:'后端已关闭。'}};
@@ -296,11 +336,11 @@ export class TeachingBackend {
         case 'exercise.list':data=this.exercises(c.sessionId);break;
         case 'card.list':data=this.store.objects<{sessionId:string}>('card').filter(card=>card.sessionId===c.sessionId);break;
         case 'file.read':data=await this.files.read(c.sessionId,c.path);break;
-        case 'file.tree':{const root=this.course(c.courseId).workspace!;const target=await resolvedFile(c.path??'.',root);await this.files.assertPublic(target);data=await tree(root,target);break;}
+        case 'file.tree':{const root=this.course(c.courseId).workspace;if(!root)throw new ApplicationError('NOT_FOUND','课程尚未绑定工作区。');const target=await resolvedFile(c.path??'.',root);await this.files.assertPublic(target);data=(await tree(root,target)).entries;break;}
         case 'file.preview':{const course=this.course(c.courseId),attachDir=this.files.attachmentsDir(course.id);const root=course.workspace?await realpath(course.workspace):undefined;const actual=await resolvedFile(c.path,root??attachDir??process.cwd());const inWorkspace=root?inside(root,actual):false;const inAttach=attachDir?inside(resolve(attachDir),actual):false;if(!inWorkspace&&!inAttach)throw new ApplicationError('FORBIDDEN','预览仅限工作区或本课程附件。');await this.files.assertPublic(actual);data=await previewDocument(actual);break;}
         default:return this.core.query(c);
       }return {ok:true,data};
     }catch(e){return {ok:false,error:{code:e instanceof ApplicationError?e.code:'RUNTIME_ERROR',message:e instanceof ApplicationError?e.message:'查询失败。'}};}
   }
-  async dispose():Promise<void>{if(this.closed)return;this.closed=true;await this.scheduler.dispose();this.connectionTestKeys.clear();await this.core.dispose();this.listeners.clear();}
+  async dispose():Promise<void>{if(this.closed)return;this.closed=true;await this.scheduler.dispose();await this.reviewRecovery;this.connectionTestKeys.clear();await this.core.dispose();this.listeners.clear();}
 }

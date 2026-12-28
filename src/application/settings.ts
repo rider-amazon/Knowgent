@@ -65,7 +65,7 @@ export class LocalSettings {
     const keyConfigured=activeProvider?Boolean(keyConfiguredByProvider[activeProvider]):(keyConfiguredByProvider.custom||keyConfiguredByProvider.deepseek);
     return {...settings,keyConfigured,keyConfiguredByProvider,searchKeyConfiguredByProvider};
   }
-  async webSearch(query:string,count?:number){
+  async webSearch(query:string,count?:number,signal?:AbortSignal){
     const search=this.get().search;
     const provider=search?.provider??'none';
     if(provider==='none')throw new ApplicationError('MODEL_NOT_CONFIGURED','尚未启用联网搜索，请在设置页选择搜索引擎（Exa / Tavily / 博查 / SearXNG）。');
@@ -73,9 +73,9 @@ export class LocalSettings {
     const envKey=provider==='exa'?process.env.EXA_API_KEY:provider==='tavily'?process.env.TAVILY_API_KEY:provider==='bocha'?process.env.BOCHA_API_KEY:undefined;
     const apiKey=provider==='searxng'?undefined:(this.readAuthKey(auth,`search:${provider}`)??envKey);
     const baseUrl=search?.baseUrl||(provider==='searxng'?process.env.SEARXNG_URL:undefined);
-    return runWebSearch(provider,query,{apiKey,baseUrl,count});
+    return runWebSearch(provider,query,{apiKey,baseUrl,count,signal});
   }
-  async webFetch(url:string){return runWebFetch(url);}
+  async webFetch(url:string,signal?:AbortSignal){return runWebFetch(url,signal);}
   private catalog(){return createModelRuntime(this.root);}
   async models(provider:SettingsProvider='deepseek'){
     supportedProvider(provider);

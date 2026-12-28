@@ -2,8 +2,10 @@ import { mkdtemp, mkdir, writeFile, readFile, rm, access, symlink } from 'node:f
 import { join, resolve, dirname, basename } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import { ApplicationError } from '../src/application/errors.ts';
+import type { RuntimeBindings } from '../src/application/learning-ports.ts';
 import { TeachingBackend } from '../src/application/backend.ts';
-import { RunScheduler } from '../src/application/run-scheduler.ts';
+import { RunScheduler, type Task } from '../src/application/run-scheduler.ts';
 import { orderedNodes, insertNode, removeNode, type Canvas } from '../src/domain/route-editor.ts';
 import { startBackendServer } from '../src/web/server.ts';
 import { extract } from '../src/adapters/local-files.ts';
@@ -325,4 +327,137 @@ it('单独删除正在运行的 main，同样阻止忽略取消后的迟到写�
   }finally{release();await app.scheduler.idle();}
   expect(app.store.conversation(main.id)).toEqual([]);expect(app.store.objects('task').some((t:any)=>t.sessionId===main.id)).toBe(false);
   expect(JSON.stringify(await app.query({type:'backend.state'}))).not.toContain('SINGLE_DELETE_LATE_TEXT');
+});
+
+describe('报告排审补偿、证据归档和 Agent 提案', () => {
+  it('报告已落库后收尾失败仍排审，重试 finish 不会重复排入审查', async () => {
+    const { app } = await setup();
+    await command(app, { type: 'session.open-main', courseId: 'demo' });
+    const { session: teacher } = await command(app, { type: 'session.open-teacher', courseId: 'demo', nodeId: 'loop' });
+    await send(app, teacher.id, '开始练习');
+    await send(app, teacher.id, '6');
+    const original = app.runtime.send.bind(app.runtime);
+    const injected = vi.spyOn(app.runtime, 'send').mockImplementation(async (...args) => {
+      const text = await original(...args);
+      if (args[3]?.mode === 'finish') {
+        expect(app.store.reports('demo')).toMatchObject([{ status: 'pending' }]);
+        throw new ApplicationError('RUNTIME_ERROR', '提交后模型收尾超时。');
+      }
+      return text;
+    });
+
+    const finish = await command(app, { type: 'session.finish', sessionId: teacher.id });
+    await app.scheduler.idle();
+    expect(app.scheduler.list().find(task => task.id === finish.id)).toMatchObject({
+      status: 'failed', result: { ok: false, error: { message: expect.stringContaining('提交后模型收尾超时') } },
+    });
+    const [report] = app.store.reports('demo');
+    expect(report.status).toBe('merged');
+    const reviews = () => app.scheduler.list().filter(task => task.command.type === 'report.review' && task.command.reportId === report.id);
+    expect(reviews()).toHaveLength(1);
+
+    await command(app, { type: 'queue.resume', sessionId: teacher.id });
+    await command(app, { type: 'task.retry', taskId: finish.id, confirm: true });
+    await app.scheduler.idle();
+    expect(injected.mock.calls.filter(call => call[3]?.mode === 'finish')).toHaveLength(1);
+    expect(reviews()).toHaveLength(1);
+    expect(app.store.reports('demo')).toHaveLength(1);
+  });
+
+
+  it('重启发现已保存报告与中断的 finish 时补排一次审查', async () => {
+    const { app, root } = await setup();
+    await command(app, { type: 'session.open-main', courseId: 'demo' });
+    const { session: teacher } = await command(app, { type: 'session.open-teacher', courseId: 'demo', nodeId: 'loop' });
+    await send(app, teacher.id, '开始练习');
+    await send(app, teacher.id, '6');
+    expect(await app.core.execute({ type: 'session.finish', sessionId: teacher.id })).toMatchObject({ ok: true });
+    const [report] = app.store.reports('demo');
+    expect(report.status).toBe('pending');
+    const finish: Task = { id: 'interrupted-finish', sessionId: teacher.id, courseId: 'demo', revision: 2,
+      command: { type: 'session.finish', sessionId: teacher.id }, status: 'running' };
+    app.store.put('task', finish.id, 'demo', finish);
+    await app.dispose();
+
+    const reopened = new TeachingBackend(join(root, 'data'));
+    apps.push(reopened);
+    await vi.waitFor(() => expect(reopened.scheduler.list().filter(task => task.command.type === 'report.review')).toHaveLength(1));
+    await reopened.scheduler.idle();
+    expect(reopened.scheduler.list().find(task => task.id === finish.id)?.status).toBe('interrupted');
+    expect(reopened.store.report(report.id)?.status).toBe('merged');
+  });
+
+  it('删除已审会话时归档只在概念评估出现的证据', async () => {
+    const { app } = await setup();
+    await command(app, { type: 'session.open-main', courseId: 'demo' });
+    const { session: teacher } = await command(app, { type: 'session.open-teacher', courseId: 'demo', nodeId: 'loop' });
+    await send(app, teacher.id, '单独的概念证据：range 的右端点不包含在内');
+    await send(app, teacher.id, '6');
+    await command(app, { type: 'session.finish', sessionId: teacher.id });
+    await app.scheduler.idle();
+    const [report] = app.store.reports('demo');
+    expect(report.status).toBe('merged');
+    const file = app.store.sessions().find(record => record.view.id === teacher.id)!.reference!.file;
+    const entries = (await readFile(join(app.dataRoot, file), 'utf8')).trim().split('\n')
+      .map(line => JSON.parse(line) as { id: string; message?: { role?: string; content?: unknown } });
+    const conceptEntry = entries.find(entry => entry.message?.role === 'user' && JSON.stringify(entry.message.content).includes('单独的概念证据'))!;
+    const ref = { entryId: conceptEntry.id, quote: 'range 的右端点不包含在内' };
+    expect(report.payload.criteria.flatMap(item => item.evidence)).not.toContainEqual(ref);
+    report.payload.conceptAssessments = [{ conceptId: 'range', outcome: 'fragile', note: '解释了边界', evidence: [ref] }];
+    app.store.saveReport(report);
+
+    await command(app, { type: 'session.delete', sessionId: teacher.id, confirm: true });
+    expect(app.store.object('report-evidence', teacher.id)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ entryId: ref.entryId, role: 'user', text: expect.stringContaining(ref.quote), turn: 1 }),
+    ]));
+  });
+
+  it('Agent 提案按边序验证概念先修、节点和引用，手动草案可保存断链', async () => {
+    const { app, workspace } = await setup();
+    const main = await teaching(app, workspace);
+    const value = canvas(['A', 'B']);
+    value.concepts = ['base', 'next'].map(id => ({ id, name: id, scopeNote: id }));
+    value.conceptRelations = [{ from: 'next', to: 'base', type: 'requires' }];
+    value.nodes[0].conceptIds = ['base'];
+    value.nodes[1].conceptIds = ['next'];
+    value.nodes.reverse();
+    app.revisions.save(main.courseId, 'draft', 0, { ...value, edges: [] });
+    expect(() => app.revisions.propose(main.courseId, 'draft', 1, { ...value, edges: [] })).toThrow(/edges.*断链/);
+    expect(() => app.revisions.propose(main.courseId, 'draft', 1, { ...value, edges: [{ from: 'x', to: 'B' }] })).toThrow(/edges\[0\]\.from.*x/);
+    expect(() => app.revisions.propose(main.courseId, 'draft', 1, { ...value, nodes: [value.nodes[0], value.nodes[0]] })).toThrow(/nodes\[1\]\.id.*B/);
+    expect(() => app.revisions.propose(main.courseId, 'draft', 1, { ...value, edges: [{ from: 'B', to: 'A' }] })).toThrow(/先修时间倒挂.*next.*base/);
+    const orphan = structuredClone(value);
+    delete orphan.nodes[1].conceptIds;
+    expect(() => app.revisions.propose(main.courseId, 'draft', 1, orphan)).toThrow(/conceptRelations\[0\]\.to.*base.*未分配/);
+    const fabricated = structuredClone(value);
+    fabricated.nodes[0].referenceQuotes = ['伪造的资料'];
+    expect(() => app.revisions.propose(main.courseId, 'draft', 1, fabricated)).toThrow(/nodes\[0\].*B.*referenceQuotes\[0\]/);
+    expect(app.revisions.get(main.courseId, 'draft')?.revision).toBe(1);
+    expect(app.revisions.propose(main.courseId, 'draft', 1, value).revision).toBe(2);
+  });
+
+  it('文件工具仅为可授权的普通文件生成授权卡', async () => {
+    const { app, root, workspace } = await setup();
+    const main = await teaching(app, workspace);
+    const privateFile = join(root, 'data', 'pi', 'auth.json');
+    const outside = join(root, 'outside.txt');
+    await mkdir(dirname(privateFile), { recursive: true });
+    await writeFile(privateFile, '{}');
+    await writeFile(outside, '外部教学资料');
+    await writeFile(join(workspace, '.env'), 'TEST=secret');
+    const bindings = (app as unknown as { bindings(id: string): Partial<RuntimeBindings> }).bindings(main.id);
+    await expect(bindings.documents!.info(privateFile)).rejects.toThrow(/认证与密钥|应用内部/);
+    await expect(bindings.readFile!('.env')).rejects.toThrow(/认证与密钥/);
+    await expect(bindings.readFile!('missing.md')).rejects.toMatchObject({ code: 'NOT_FOUND', message: expect.stringContaining('missing.md') });
+    expect(await query(app, { type: 'card.list', sessionId: main.id })).toEqual([]);
+    await expect(bindings.readFile!(outside)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(await query(app, { type: 'card.list', sessionId: main.id })).toEqual([
+      expect.objectContaining({ type: 'file.authorization', path: outside }),
+    ]);
+    expect(await app.files.list(main.id)).toMatchObject({ entries: [], truncated: false, note: '目录中没有可列出的资料。' });
+    await command(app, { type: 'settings.update', expectedRevision: 0, patch: { permissionMode: 'strict' } });
+    await expect(app.files.list(main.id)).rejects.toThrow(/严格模式/);
+    const noWorkspace = await command(app, { type: 'session.open-main', courseId: 'demo' });
+    await expect(app.files.list(noWorkspace.session.id)).rejects.toThrow(/尚未绑定工作区/);
+  });
 });

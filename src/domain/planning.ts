@@ -1,5 +1,9 @@
 import { Type, type Static } from 'typebox';
-import { ConceptDefinitionSchema, ConceptRelationSchema } from './concepts.ts';
+import { Check } from 'typebox/value';
+import { ApplicationError } from '../application/errors.ts';
+import { describeSchemaErrors } from './validation.ts';
+import { validateReferenceQuotes } from './route-editor.ts';
+import { ConceptDefinitionSchema, ConceptRelationSchema, validateConcepts, validateConceptOrder } from './concepts.ts';
 import type { NodeStateView, RouteView } from './types.ts';
 
 const text = Type.String({ minLength: 1, maxLength: 4000, pattern: '\\S' });
@@ -22,6 +26,29 @@ export const DraftSchema = Type.Object({
   }, { additionalProperties: false }), { minItems: 1, maxItems: 30 }),
 }, { additionalProperties: false });
 export type Draft = Static<typeof DraftSchema>;
+export function validateDraft(value: unknown, materials: string, agentProposal = false): Draft {
+  if (!Check(DraftSchema, value)) throw new ApplicationError('INVALID_ROUTE', '路线草案格式错误：' + describeSchemaErrors(DraftSchema, value));
+  const seen = new Set<string>();
+  for (const [index, node] of value.nodes.entries()) {
+    const path = `nodes[${index}] (${node.key})`;
+    if (seen.has(node.key)) throw new ApplicationError('INVALID_ROUTE', path + '.key 重复。');
+    for (const [i, dependency] of (node.dependencies ?? []).entries()) {
+      if (!seen.has(dependency)) throw new ApplicationError('INVALID_ROUTE', `${path}.dependencies[${i}] 必须指向前序节点：${dependency}`);
+    }
+    if (agentProposal) {
+      const previous = value.nodes[index - 1]?.key;
+      const dependencies = node.dependencies ?? [];
+      if (dependencies.length !== (previous ? 1 : 0) || (previous && dependencies[0] !== previous)) {
+        throw new ApplicationError('INVALID_ROUTE', path + '.dependencies 无法形成单链，' + (previous ? '唯一依赖应为上一节点 ' + previous : '首节点不应有依赖') + '。');
+      }
+    }
+    validateReferenceQuotes(node, path, materials);
+    seen.add(node.key);
+  }
+  validateConcepts(value.concepts, value.conceptRelations, value.nodes.flatMap(node => node.conceptIds ?? []));
+  if (agentProposal) validateConceptOrder(value.nodes, value.conceptRelations, true);
+  return value;
+}
 export interface PlanningView {
   courseId: string;
   revision: number;

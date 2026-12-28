@@ -1,5 +1,7 @@
 import { realpath, lstat, readFile, unlink } from 'node:fs/promises';
 import { resolve, join, dirname } from 'node:path';
+import { FINISH_PROMPT, reportEvidence } from '../domain/reports.ts';
+import type { OriginalMessage } from './learning-ports.ts';
 import type { TeachingBackend } from './backend.ts';
 import { ApplicationError } from './errors.ts';
 import {resolveSessionReference} from '../adapters/session-paths.ts';
@@ -16,14 +18,13 @@ export async function deleteHistory(backend:TeachingBackend,c:{type:'teaching.de
   const courseId=c.type==='teaching.delete'?c.courseId:records[0].view.courseId;
   const reportPending=()=>store.reports(courseId).some(report=>report.status==='pending'&&(report.teacherId===key||records.some(r=>r.view.role==='main')));
   if(c.type==='session.delete'&&reportPending())throw new ApplicationError('CONFLICT','报告仍在审查中，请完成审查后再删除对话。');
-  const originals=new Map<string,{entryId:string;role:'user';text:string}>();
+  const originals=new Map<string, OriginalMessage & {entryId:string}>();
   if(c.type==='session.delete')for(const report of store.reports(courseId).filter(report=>report.teacherId===key)){
-    for(const item of [...report.payload.criteria,...(report.payload.learningProcess??[])])for(const ref of item.evidence){
-      if(originals.has(ref.entryId))continue;
-      const saved=store.object<Array<{entryId:string;role:'user';text:string}>>('report-evidence',key)?.find(e=>e.entryId===ref.entryId);
-      const message=saved??await backend.runtime.readOriginal(key,ref.entryId);
-      if(!message||message.role!=='user'||!message.text.includes(ref.quote))throw new ApplicationError('CONFLICT','报告证据无法完整保留，已取消删除，请先核对报告。');
-      originals.set(ref.entryId,{entryId:ref.entryId,role:'user',text:message.text});
+    for(const {path,ref} of reportEvidence(report.payload)){
+      const saved=store.object<Array<OriginalMessage & {entryId:string}>>('report-evidence',key)?.find(e=>e.entryId===ref.entryId);
+      const message=originals.get(ref.entryId)??saved??await backend.runtime.readOriginal(key,ref.entryId, true);
+      if(!message||message.role!=='user'||message.text===FINISH_PROMPT||!message.text.includes(ref.quote))throw new ApplicationError('CONFLICT',`报告证据无法完整保留：${path} (entryId=${ref.entryId})，已取消删除。`);
+      originals.set(ref.entryId,{...message,entryId:ref.entryId});
     }
   }
   const canonicalRoot=await realpath(backend.dataRoot);

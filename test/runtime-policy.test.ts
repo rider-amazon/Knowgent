@@ -5,10 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { fauxProvider, fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { getCurrentTools, getCurrentSystemPrompt } from '@earendil-works/pi-ai';
+import { TeachingBackend } from '../src/application/backend.ts';
 import { createLearningApplication } from '../src/bootstrap.ts';
 import { PiLearningRuntime } from '../src/adapters/pi-learning-runtime.ts';
 import { configuredModel } from '../src/adapters/pi-model.ts';
 import type { ApplicationApi, AppEvent, CommandOutput, QueryOutput } from '../src/application/contracts.ts';
+import { FINISH_PROMPT } from '../src/domain/reports.ts';
 import type { Assessment } from '../src/domain/assessment.ts';
 
 // Exercise the live adapter branch with a deterministic provider, not real HTTP.
@@ -50,7 +52,7 @@ async function fixture() {
   const teacher = await execute(app, { type: 'session.next', courseId: id });
   const main = await execute(app, { type: 'session.open-main', courseId: id });
   if (teacher.kind !== 'session' || main.kind !== 'session') throw new Error('Missing sessions');
-  return { app, provider, id, teacher: teacher.session.id, main: main.session.id };
+  return { app, provider, root, id, teacher: teacher.session.id, main: main.session.id };
 }
 function originalEvidence(context: { messages: unknown[] }, answer: string) {
   const tools = context.messages as Array<{ role: string; content: unknown }>;
@@ -201,6 +203,225 @@ describe('真实适配分支的回合权限和正式回执', () => {
       expect(suggestFinish).toHaveBeenCalledTimes(1);
     } finally {
       await runtime.close('t-guard');
+    }
+  });
+});
+
+describe('工具预算和观察证据回归', () => {
+  it.each(['同参证据错误', '同参 Schema 错误', '不同参数证据错误'] as const)('%s 在有限调用内熔断并透传诊断', async (scenario) => {
+    const f = await fixture();
+    const events: AppEvent[] = [];
+    f.app.subscribe(event => events.push(event));
+    const makeSubmission = (index: number) => ({
+      activityCompleted: true, completionSummary: '完成情况', learningProcess: [],
+      criteria: [{ index: 0, assessment: 'student_answer_meets_standard', reason: '引用核对',
+        evidence: [{ entryId: scenario === '不同参数证据错误' ? 'missing-' + index : 'missing', quote: '答案' }] }],
+    });
+    const attempts = Array.from({ length: 9 }, (_, index) => () => {
+      const input = scenario === '同参 Schema 错误'
+        ? (index % 2 ? { criteria: [], activityCompleted: 'wrong' } : { activityCompleted: 'wrong', criteria: [] })
+        : makeSubmission(index);
+      return fauxAssistantMessage(fauxToolCall('submit_report', input), { stopReason: 'toolUse' });
+    });
+    f.provider.setResponses(attempts);
+    const result = await f.app.execute({ type: 'session.finish', sessionId: f.teacher });
+    const expected = scenario === '不同参数证据错误' ? 4 : 2;
+    expect(f.provider.getPendingResponseCount()).toBe(attempts.length - expected);
+    expect(events.filter(event => event.type === 'tool.completed' && event.toolName === 'submit_report')).toHaveLength(expected);
+    expect(result).toMatchObject({ ok: false, error: { code: 'RUNTIME_ERROR',
+      message: expect.stringContaining('Tool failure circuit breaker (submit_report)') } });
+    if (result.ok) throw new Error('Expected circuit breaker failure');
+    if (scenario === '同参 Schema 错误') {
+      expect(result.error.message).toContain('activityCompleted');
+    } else {
+      expect(result.error.message).toContain('Invalid evidence reference');
+      expect(result.error.message).toContain('criteria[0].evidence[0]');
+      expect(result.error.message).toContain(scenario === '不同参数证据错误' ? 'missing-3' : 'missing');
+    }
+    expect(query(f.app, 'report.list', f.id)).toMatchObject({ reports: [] });
+  });
+
+  it('整轮预算拦截同一批里的超额工具，最多执行 24 次', async () => {
+    const f = await fixture();
+    const events: AppEvent[] = [];
+    f.app.subscribe(event => events.push(event));
+    f.provider.setResponses([
+      fauxAssistantMessage(Array.from({ length: 30 }, () => fauxToolCall('read_current_node', {})), { stopReason: 'toolUse' }),
+      fauxAssistantMessage('超额后不会读取这一条'),
+    ]);
+    const result = await f.app.execute({ type: 'message.send', sessionId: f.teacher, text: '继续学习' });
+    expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('Tool call limit exceeded (24)') } });
+    expect(events.filter(event => event.type === 'tool.completed' && !event.isError)).toHaveLength(24);
+    expect(f.provider.getPendingResponseCount()).toBe(1);
+  });
+
+  it('read_observations 过滤收尾指令，按学生轮次标记题卡类型，并支持单条和窗口查询', async () => {
+    const f = await fixture();
+    const texts = ['[交互题作答] 题卡一\n- A：2', '[暂不作答 · 跳过交互题] 题卡二', '我的原始回答是 6'];
+    for (const text of texts) {
+      f.provider.setResponses([fauxAssistantMessage('请解释你的理由。')]);
+      await execute(f.app, { type: 'message.send', sessionId: f.teacher, text });
+    }
+    type Observation = { entryId: string; text: string; turn: number; kind: string };
+    const readResult = (context: Parameters<import('@earendil-works/pi-ai/providers/faux').FauxResponseFactory>[0]): Observation[] => {
+      const result = context.messages.findLast(item => item.role === 'toolResult');
+      const content = result?.role === 'toolResult' ? result.content[0] : undefined;
+      if (content?.type !== 'text') throw new Error('Expected observations');
+      return JSON.parse(content.text);
+    };
+    let all: Observation[] = [], window: Observation[] = [], single: Observation[] = [];
+    f.provider.setResponses([
+      fauxAssistantMessage(fauxToolCall('read_observations', {}), { stopReason: 'toolUse' }),
+      context => {
+        all = readResult(context);
+        return fauxAssistantMessage(fauxToolCall('read_observations', { fromTurn: 2, limit: 1 }), { stopReason: 'toolUse' });
+      },
+      context => {
+        window = readResult(context);
+        return fauxAssistantMessage(fauxToolCall('read_observations', { entryId: all[0].entryId }), { stopReason: 'toolUse' });
+      },
+      context => {
+        single = readResult(context);
+        return fauxAssistantMessage(fauxToolCall('submit_report', {
+          activityCompleted: true, completionSummary: '学生作答', learningProcess: [],
+          criteria: [{ index: 0, assessment: 'student_answer_meets_standard', reason: '有作答', evidence: [{ entryId: all[2].entryId, quote: '回答是 6' }] }],
+        }), { stopReason: 'toolUse' });
+      },
+      fauxAssistantMessage('已完成。'),
+    ]);
+    await execute(f.app, { type: 'session.finish', sessionId: f.teacher });
+    expect(all.map(({ text, turn, kind }) => ({ text, turn, kind }))).toEqual(texts.map((text, i) => ({
+      text, turn: i + 1, kind: ['exercise_answer', 'exercise_skip', 'message'][i],
+    })));
+    expect(all.some(observation => observation.text === FINISH_PROMPT)).toBe(false);
+    expect(window).toEqual([all[1]]);
+    expect(single).toEqual([all[0]]);
+  });
+
+  it('review_report 缺少 processFaithful 或给出空白理由时返回可修正的工具报错', async () => {
+    const f = await fixture();
+    f.provider.setResponses([fauxAssistantMessage('请给出计算过程。')]);
+    await execute(f.app, { type: 'message.send', sessionId: f.teacher, text: '结果 = 6' });
+    f.provider.setResponses([
+      fauxAssistantMessage(fauxToolCall('read_observations', {}), { stopReason: 'toolUse' }),
+      context => {
+        const evidence = originalEvidence(context, '结果 = 6');
+        return fauxAssistantMessage(fauxToolCall('submit_report', { activityCompleted: true,
+          completionSummary: '完成循环求和', learningProcess: [{ topic: '循环', observation: '学生给出结果', evidence }],
+          criteria: [{ index: 0, assessment: 'student_answer_meets_standard', reason: '完成', evidence }],
+        }), { stopReason: 'toolUse' });
+      },
+      fauxAssistantMessage('等待审查。'),
+    ]);
+    await execute(f.app, { type: 'session.finish', sessionId: f.teacher });
+    const reports = query(f.app, 'report.list', f.id);
+    if (reports.kind !== 'reports') throw new Error('Expected reports');
+    const reportId = reports.reports[0].id;
+    for (const [fields, message] of [[{ reason: '核对' }, 'processFaithful'], [{ reason: '  ', processFaithful: true }, 'reason 不能为空白']] as const) {
+      f.provider.setResponses([
+        fauxAssistantMessage(fauxToolCall('review_report', {
+          criteria: [{ index: 0, assessment: 'student_answer_meets_standard', reason: '核对' }], ...fields,
+        }), { stopReason: 'toolUse' }),
+        fauxAssistantMessage('本轮没有重试。'),
+      ]);
+      expect(await f.app.execute({ type: 'report.review', sessionId: f.main, reportId })).toMatchObject({
+        ok: false, error: { message: expect.stringContaining(message) },
+      });
+      expect(query(f.app, 'report.list', f.id)).toMatchObject({ reports: [{ status: 'pending' }] });
+    }
+  });
+});
+
+describe('独立路线规划器的验证和停止', () => {
+  async function planningBackend() {
+    const { provider, root } = await fixture();
+    const backend = new TeachingBackend(join(root, 'backend-plan'), { model: { provider: 'offline', model: 'test' } });
+    const executeBackend = async <T>(input: unknown): Promise<T> => {
+      const result = await backend.execute(input) as { ok: boolean; data: T };
+      if (!result.ok) throw new Error(JSON.stringify(result));
+      return result.data;
+    };
+    try {
+      const { session } = await executeBackend<{ session: { id: string; courseId: string } }>({
+        type: 'teaching.create', title: '独立规划', workspace: root,
+      });
+      const clarified = await backend.core.execute({
+        type: 'course.clarify', courseId: session.courseId, expectedRevision: 1,
+        fields: { goal: '目标', basis: '基础', depth: '深度', materials: '用户资料原文' },
+      });
+      if (!clarified.ok) throw new Error(JSON.stringify(clarified));
+      return { backend, provider, session, executeBackend, close: () => backend.dispose() };
+    } catch (error) {
+      await backend.dispose();
+      throw error;
+    }
+  }
+
+  const validDraft = {
+    title: '计划', goal: '目标', depth: '深度',
+    nodes: [{ key: 'entry', title: '节点', goal: '小目标', criteria: ['一项验证标准'], referenceQuotes: ['用户资料原文'] }],
+  };
+
+  it('独立 propose_route 将伪造引文作为工具错误，模型修复后才保存草案', async () => {
+    const f = await planningBackend();
+    try {
+      let error = '';
+      f.provider.setResponses([
+        fauxAssistantMessage(fauxToolCall('propose_route', {
+          ...validDraft, nodes: [{ ...validDraft.nodes[0], referenceQuotes: ['假引文'] }],
+        }), { stopReason: 'toolUse' }),
+        context => {
+          const result = context.messages.findLast(message => message.role === 'toolResult');
+          if (result?.role !== 'toolResult' || !result.isError) throw new Error('Expected draft validation error');
+          error = JSON.stringify(result.content);
+          return fauxAssistantMessage(fauxToolCall('propose_route', validDraft), { stopReason: 'toolUse' });
+        },
+        fauxAssistantMessage('草案待确认。'),
+      ]);
+      const task = await f.executeBackend<{ id: string }>({ type: 'route.generate', courseId: f.session.courseId, expectedRevision: 2 });
+      await f.backend.scheduler.idle();
+      expect(error).toContain('nodes[0] (entry).referenceQuotes[0]');
+      expect(f.backend.scheduler.list().find(item => item.id === task.id)?.status).toBe('succeeded');
+      expect(f.backend.store.route(f.session.courseId)).toMatchObject({ status: 'draft', nodes: [{ referenceQuotes: ['用户资料原文'] }] });
+    } finally { await f.close(); }
+  });
+
+  it('run.stop 取消独立 Pi 的收尾调用并阻止已接收候选稿覆盖原草案', async () => {
+    const f = await planningBackend();
+    let started!: () => void, release!: () => void;
+    const waitingForModel = new Promise<void>(resolve => { started = resolve; });
+    const releaseModel = new Promise<void>(resolve => { release = resolve; });
+    let providerSignal: AbortSignal | undefined;
+    try {
+      f.provider.setResponses([
+        fauxAssistantMessage(fauxToolCall('propose_route', validDraft), { stopReason: 'toolUse' }),
+        fauxAssistantMessage('第一份草案。'),
+      ]);
+      await f.executeBackend({ type: 'route.generate', courseId: f.session.courseId, expectedRevision: 2 });
+      await f.backend.scheduler.idle();
+      const before = f.backend.store.route(f.session.courseId);
+      expect(before?.title).toBe('计划');
+      f.provider.setResponses([
+        fauxAssistantMessage(fauxToolCall('propose_route', { ...validDraft, title: '第二份草案' }), { stopReason: 'toolUse' }),
+        async (_context, options) => {
+          providerSignal = options?.signal;
+          providerSignal?.addEventListener('abort', release, { once: true });
+          started();
+          await releaseModel;
+          return fauxAssistantMessage('收尾。');
+        },
+      ]);
+      const task = await f.executeBackend<{ id: string }>({ type: 'route.generate', courseId: f.session.courseId, expectedRevision: 3 });
+      await waitingForModel;
+      await f.executeBackend({ type: 'run.stop', sessionId: f.session.id });
+      expect(providerSignal?.aborted).toBe(true);
+      await f.backend.scheduler.idle();
+      expect(f.backend.scheduler.list().find(item => item.id === task.id)?.status).toBe('stopped');
+      expect(f.backend.store.route(f.session.courseId)).toEqual(before);
+      expect(f.backend.store.planning(f.session.courseId)?.revision).toBe(3);
+    } finally {
+      release();
+      await f.close();
     }
   });
 });

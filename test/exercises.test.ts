@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
+import { Check } from 'typebox/value';
 import { getCurrentTools } from '@earendil-works/pi-ai';
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -10,7 +11,7 @@ import type { ConversationMessage, SessionView } from '../src/application/contra
 import type { Task } from '../src/application/run-scheduler.ts';
 import { configuredModel } from '../src/adapters/pi-model.ts';
 import {
-  formatExerciseUserMessage, validateExerciseSpec, validateExerciseSubmission,
+  PresentExerciseSchema, formatExerciseUserMessage, validateExerciseSpec, validateExerciseSubmission,
   type ExerciseRecord, type PresentExerciseInput,
 } from '../src/domain/exercises.ts';
 
@@ -52,6 +53,15 @@ describe('交互题题目与作答校验', () => {
     ['未知题型', { ...single, kind: 'essay' }],
   ])('拒绝 %s', (_name, spec) => {
     expect(() => validateExerciseSpec(spec)).toThrow(expect.objectContaining({ code: 'INVALID_INPUT' }));
+  });
+
+
+  it('选择题 Schema 要求至少三个选项，重复选项和空位准确指出 ID', () => {
+    const tooFew = { ...single, options: single.options!.slice(0, 2) };
+    expect(Check(PresentExerciseSchema, tooFew)).toBe(false);
+    expect(() => validateExerciseSpec(tooFew)).toThrow(/options.*3/);
+    expect(() => validateExerciseSpec({ ...single, options: [...single.options!.slice(0, 2), single.options![0]] })).toThrow(/选项 ID 不能重复：A/);
+    expect(() => validateExerciseSpec({ ...fill, blanks: [fill.blanks![0], fill.blanks![0]] })).toThrow(/空位 ID 不能重复：count/);
   });
 
   it('单选作答保留选项文本、多选按首次出现的顺序去重', () => {

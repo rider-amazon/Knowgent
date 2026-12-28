@@ -100,3 +100,58 @@ describe('document-engine (info, search, read, view, preview)', () => {
     expect(read.content).toContain('4: 包含哈夫曼树');
   });
 });
+
+describe('文档范围和截断诊断', () => {
+  it('行和表格区间返回请求范围与有效范围，并标记实际截断', async () => {
+    const dir = await makeTempDir();
+    const file = join(dir, 'limited.txt');
+    await writeFile(file, ['命中 '.repeat(28000), '命中 第二行', '第三行'].join('\n'));
+    await expect(documentRead(file, { startLine: 2, endLine: 5 })).rejects.toThrow(/行号.*\[2,5\].*有效范围 1–3/);
+    await expect(documentRead(file, { startLine: 3, endLine: 1 })).rejects.toThrow(/行号.*\[3,1\].*有效范围 1–3/);
+    await expect(documentRead(file, { startLine: 1.5 })).rejects.toThrow(/1.5.*有效范围 1–3/);
+    await expect(documentRead(file, { startLine: 1, endLine: 1 })).resolves.toMatchObject({ truncated: true });
+    await expect(documentSearch(file, '命中', 1)).resolves.toMatchObject({ totalHits: 1, truncated: true });
+    await expect(documentSearch(file, '第二行', 1)).resolves.not.toHaveProperty('truncated');
+
+    const sheet = join(dir, 'table.csv');
+    await writeFile(sheet, '词,含义\n词条,内容');
+    await expect(documentRead(sheet, { startRow: 3 })).rejects.toThrow(/行号.*3.*有效范围 1–2/);
+    await expect(documentInfo(join(dir, 'missing.txt'))).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    const invalid = join(dir, 'invalid.pptx');
+    await writeFile(invalid, '不是 ZIP');
+    await expect(documentInfo(invalid)).rejects.toThrow(/文档格式解析失败.*pptx/);
+  });
+
+  it('PDF 及 PPT 页码不可回退或夹紧，空白 PDF 提示截图或 OCR', async () => {
+    const dir = await makeTempDir();
+    const slides = join(dir, 'slides.pptx');
+    const zip = new JSZip();
+    zip.file('ppt/slides/slide7.xml', '<p:sld><a:p><a:r><a:t>唯一一页</a:t></a:r></a:p></p:sld>');
+    await writeFile(slides, await zip.generateAsync({ type: 'nodebuffer' }));
+    await expect(documentRead(slides, { slides: '1,3' })).rejects.toThrow(/slides.*1,3.*有效范围 1–1/);
+    await expect(documentRead(slides, { slides: 'foo' })).rejects.toThrow(/slides.*foo.*有效范围 1–1/);
+    await expect(documentView(slides, { slide: 2 })).rejects.toThrow(/slide.*2.*有效范围 1–1/);
+    expect(JSON.parse((await documentView(slides, { slide: 1 })).text)).toMatchObject({ slide: 1, title: '唯一一页' });
+
+    const pdf = join(dir, 'empty.pdf');
+    const objects = [
+      '<< /Type /Catalog /Pages 2 0 R >>',
+      '<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>',
+      '<< /Length 0 >>\nstream\nendstream',
+    ];
+    let source = '%PDF-1.4\n';
+    const offsets = objects.map((object, index) => {
+      const offset = source.length;
+      source += (index + 1) + ' 0 obj\n' + object + '\nendobj\n';
+      return offset;
+    });
+    const xref = source.length;
+    source += 'xref\n0 5\n0000000000 65535 f \n' + offsets.map(offset => String(offset).padStart(10, '0') + ' 00000 n \n').join('');
+    source += 'trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF\n';
+    await writeFile(pdf, source);
+    await expect(documentRead(pdf, { pages: '1-8' })).rejects.toThrow(/pages.*1-8.*有效范围 1–1/);
+    await expect(documentView(pdf, { page: 0 })).rejects.toThrow(/page.*0.*有效范围 1–1/);
+    await expect(documentRead(pdf, { pages: '1' })).resolves.toMatchObject({ content: expect.stringContaining('页面截图或经 OCR 的文本') });
+  });
+});

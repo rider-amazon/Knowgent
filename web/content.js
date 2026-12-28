@@ -57,14 +57,18 @@ function extractMath(input){
       if(close!==-1){out+=put(input.slice(i+2,close),true);i=close+2;continue;}
     }
     if(ch==='$'&&(i===0||input[i-1]!=='\\')&&input[i+1]!=='$'&&input[i+1]&&!/\s/.test(input[i+1])){
-      let close=i+1;
+      const lineStart=input.lastIndexOf('\n',i-1)+1;
+      const inTableRow=/^\s*\|/.test(input.slice(lineStart,i+1));
+      let close=i+1,closeLen=0;
       while(close<len&&input[close]!=='\n'){
-        if(input[close]==='$'&&input[close-1]!=='\\'&&input[close+1]!=='$'&&!/\s/.test(input[close-1]))break;
+        if(input[close]==='\\'&&input[close+1]===')'){closeLen=2;break;}
+        if(inTableRow&&input[close]==='|'&&input[close-1]!=='\\'&&/\s/.test(input[close-1]??'')&&/\s/.test(input[close+1]??''))break;
+        if(input[close]==='$'&&input[close-1]!=='\\'&&input[close+1]!=='$'&&!/\s/.test(input[close-1])&&!/\d/.test(input[close+1]??'')){closeLen=1;break;}
         close++;
       }
-      if(close<len&&input[close]==='$'){
+      if(closeLen>0){
         const body=input.slice(i+1,close);
-        if(body&&!/^\d+(?:[.,]\d+)?$/.test(body)){out+=put(body,false);i=close+1;continue;}
+        if(body){out+=put(body,false);i=close+closeLen;continue;}
       }
     }
     out+=ch;i++;

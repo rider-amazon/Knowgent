@@ -1,5 +1,6 @@
 import { Type, type Static } from 'typebox';
 import { Check } from 'typebox/value';
+import { describeSchemaErrors } from './validation.ts';
 import { ApplicationError } from '../application/errors.ts';
 
 export const ExerciseKindSchema = Type.Enum(['single_choice', 'multi_choice', 'fill_blank']);
@@ -20,7 +21,7 @@ export const ExerciseBlankSchema = Type.Object({
 export const PresentExerciseSchema = Type.Object({
   kind: ExerciseKindSchema,
   prompt: Type.String({ minLength: 1, maxLength: 3000, pattern: requiredText, description: '清晰完整的题干，支持 Markdown 与 LaTeX 公式。' }),
-  options: Type.Optional(Type.Array(ExerciseOptionSchema, { minItems: 2, maxItems: 6, description: '单选/多选题必填（3~6 个选项，干扰项对应典型误区）；填空题省略。' })),
+  options: Type.Optional(Type.Array(ExerciseOptionSchema, { minItems: 3, maxItems: 6, description: '单选/多选题必填（3~6 个选项，干扰项对应典型误区）；填空题省略。' })),
   blanks: Type.Optional(Type.Array(ExerciseBlankSchema, { minItems: 1, maxItems: 6, description: '填空题必填（1~6 个空位，适合数值或对照表填空）；选择题省略。' })),
   allowRationale: Type.Optional(Type.Boolean({ description: '是否附带可选的“一句话说明理由”输入框（选择题推荐 true，防纯蒙）。' })),
   conceptIds: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 200, pattern: requiredText }), { maxItems: 5, description: '可选：本题主要检验的概念 id（来自 conceptProjection.currentConcepts）。' })),
@@ -48,9 +49,17 @@ export interface ExerciseRecord {
   createdAt: string;
 }
 
+function assertUniqueIds(items: Array<{ id: string }>, label: string): void {
+  const seen = new Set<string>();
+  for (const { id } of items) {
+    if (seen.has(id)) throw new ApplicationError('INVALID_INPUT', label + ' ID 不能重复：' + id);
+    seen.add(id);
+  }
+}
+
 export function validateExerciseSpec(input: unknown): PresentExerciseInput {
   if (!Check(PresentExerciseSchema, input)) {
-    throw new ApplicationError('INVALID_INPUT', '交互题格式不正确，请检查题干、选项和空位。');
+    throw new ApplicationError('INVALID_INPUT', '交互题格式不正确：' + describeSchemaErrors(PresentExerciseSchema, input));
   }
 
   const { kind, options, blanks, conceptIds } = input;
@@ -58,16 +67,12 @@ export function validateExerciseSpec(input: unknown): PresentExerciseInput {
     if (!blanks?.length || options?.length) {
       throw new ApplicationError('INVALID_INPUT', '填空题须提供 1~6 个空位，且不能包含选项。');
     }
-    if (new Set(blanks.map(blank => blank.id)).size !== blanks.length) {
-      throw new ApplicationError('INVALID_INPUT', '填空题的空位 ID 不能重复。');
-    }
+    assertUniqueIds(blanks, '填空题的空位');
   } else {
     if (!options || options.length < 3 || blanks?.length) {
       throw new ApplicationError('INVALID_INPUT', '选择题须提供 3~6 个选项，且不能包含空位。');
     }
-    if (new Set(options.map(option => option.id)).size !== options.length) {
-      throw new ApplicationError('INVALID_INPUT', '选择题的选项 ID 不能重复。');
-    }
+    assertUniqueIds(options, '选择题的选项');
   }
 
   return { ...input, ...(conceptIds ? { conceptIds: [...new Set(conceptIds)] } : {}) };
