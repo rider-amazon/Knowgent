@@ -32,10 +32,31 @@ function pending(exercise: PresentExerciseInput): ExerciseRecord {
 }
 
 describe('交互题题目与作答校验', () => {
-  it.each([single, multi, fill])('接受 $kind 并按首次出现的顺序去重概念', (spec) => {
-    const input = { ...spec, conceptIds: ['loop', 'sum', 'loop'] };
-    expect(validateExerciseSpec(input)).toEqual({ ...spec, conceptIds: ['loop', 'sum'] });
-    expect(input.conceptIds).toHaveLength(3);
+  it.each([single, multi, fill])('接受 $kind 并保留单个目标概念', (spec) => {
+    const input = { ...spec, conceptIds: ['loop'] };
+    expect(validateExerciseSpec(input)).toEqual({ ...spec, conceptIds: ['loop'] });
+  });
+
+  it('允许 4 空填空题（如 2×2 矩阵）并拒绝超上限的空位、选项、概念数与过长题干', () => {
+    const fourBlanks: PresentExerciseInput = {
+      kind: 'fill_blank', prompt: '写出 2×2 投影矩阵的 4 个元素。',
+      blanks: [
+        { id: 'a11', label: '第 1 行第 1 列' }, { id: 'a12', label: '第 1 行第 2 列' },
+        { id: 'a21', label: '第 2 行第 1 列' }, { id: 'a22', label: '第 2 行第 2 列' },
+      ],
+      conceptIds: ['projection'],
+    };
+    expect(validateExerciseSpec(fourBlanks)).toEqual(fourBlanks);
+    expect(() => validateExerciseSpec({ ...fourBlanks, blanks: [...fourBlanks.blanks!, { id: 'extra', label: '第 5 空' }] }))
+      .toThrow(expect.objectContaining({ code: 'INVALID_INPUT' }));
+    expect(() => validateExerciseSpec({ ...single, options: [
+      { id: 'A', text: '1' }, { id: 'B', text: '2' }, { id: 'C', text: '3' },
+      { id: 'D', text: '4' }, { id: 'E', text: '5' }, { id: 'F', text: '6' },
+    ] })).toThrow(expect.objectContaining({ code: 'INVALID_INPUT' }));
+    expect(() => validateExerciseSpec({ ...single, conceptIds: ['loop', 'sum'] }))
+      .toThrow(expect.objectContaining({ code: 'INVALID_INPUT' }));
+    expect(() => validateExerciseSpec({ ...single, prompt: '题'.repeat(801) }))
+      .toThrow(expect.objectContaining({ code: 'INVALID_INPUT' }));
   });
 
   it.each([
@@ -223,7 +244,12 @@ describe('Teacher 题卡后端闭环', () => {
     const [, second] = await exercises(app, sessionId);
     expect(second).toMatchObject({ status: 'pending', exercise: fill });
 
-    provider.setResponses([fauxAssistantMessage('我们先拆解循环次数。')]);
+    provider.setResponses([
+      context => {
+        expect(getCurrentTools(context.messages).map(tool => tool.name)).not.toContain('present_exercise');
+        return fauxAssistantMessage('我们先拆解循环次数。');
+      },
+    ]);
     const skipped = data<{ exercise: ExerciseRecord; task: Task }>(await app.execute({ type: 'exercise.submit', sessionId, exerciseId: second.id, action: 'skip', note: '想先理解循环次数。' }));
     expect(skipped.exercise).toMatchObject({ status: 'skipped', submission: { action: 'skip', note: '想先理解循环次数。' } });
     await succeeded(app, skipped.task);
@@ -234,7 +260,13 @@ describe('Teacher 题卡后端闭环', () => {
     expect((await conversation()).messages.filter(m => m.role === 'user').map(m => m.text))
       .toEqual(expect.arrayContaining([expect.stringContaining('补充理由：0 + 1 + 2 + 3 = 6'), expect.stringContaining('[暂不作答 · 跳过交互题]')]));
 
-    provider.setResponses([toolResponse('present_exercise', multi), fauxAssistantMessage('有空再试试这题。')]);
+    provider.setResponses([
+      context => {
+        expect(getCurrentTools(context.messages).map(tool => tool.name)).toContain('present_exercise');
+        return toolResponse('present_exercise', multi);
+      },
+      fauxAssistantMessage('有空再试试这题。'),
+    ]);
     const thirdRun = data<{ runId: string }>((await send('我还想看一道多选。')).result);
     const [, , third] = await exercises(app, sessionId);
     expect(third).toMatchObject({ status: 'pending', runId: thirdRun.runId, exercise: multi });

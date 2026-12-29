@@ -20,11 +20,11 @@ export const ExerciseBlankSchema = Type.Object({
 
 export const PresentExerciseSchema = Type.Object({
   kind: ExerciseKindSchema,
-  prompt: Type.String({ minLength: 1, maxLength: 3000, pattern: requiredText, description: '清晰完整的题干，支持 Markdown 与 LaTeX 公式。' }),
-  options: Type.Optional(Type.Array(ExerciseOptionSchema, { minItems: 3, maxItems: 6, description: '单选/多选题必填（3~6 个选项，干扰项对应典型误区）；填空题省略。' })),
-  blanks: Type.Optional(Type.Array(ExerciseBlankSchema, { minItems: 1, maxItems: 6, description: '填空题必填（1~6 个空位，适合数值或对照表填空）；选择题省略。' })),
+  prompt: Type.String({ minLength: 1, maxLength: 800, pattern: requiredText, description: '精炼的单点题干（≤800 字），只考 1 个小判断或 1 步小计算；严禁把多道编号小题（1. 2. 3.）打包进同一张题卡。支持 Markdown 与 LaTeX 公式。' }),
+  options: Type.Optional(Type.Array(ExerciseOptionSchema, { minItems: 3, maxItems: 5, description: '单选/多选题必填（3~5 个选项，干扰项对应典型误区）；填空题省略。' })),
+  blanks: Type.Optional(Type.Array(ExerciseBlankSchema, { minItems: 1, maxItems: 4, description: '填空题必填（1~4 个空位，只围绕同一子点，如单个小计算或 2×2 矩阵元素）；选择题省略。' })),
   allowRationale: Type.Optional(Type.Boolean({ description: '是否附带可选的“一句话说明理由”输入框（选择题推荐 true，防纯蒙）。' })),
-  conceptIds: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 200, pattern: requiredText }), { maxItems: 5, description: '可选：本题主要检验的概念 id（来自 conceptProjection.currentConcepts）。' })),
+  conceptIds: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 200, pattern: requiredText }), { maxItems: 1, description: '可选：本题对准的唯一概念 id（最多 1 个，来自 conceptProjection.currentConcepts）。' })),
 }, { additionalProperties: false });
 
 export type PresentExerciseInput = Static<typeof PresentExerciseSchema>;
@@ -65,12 +65,12 @@ export function validateExerciseSpec(input: unknown): PresentExerciseInput {
   const { kind, options, blanks, conceptIds } = input;
   if (kind === 'fill_blank') {
     if (!blanks?.length || options?.length) {
-      throw new ApplicationError('INVALID_INPUT', '填空题须提供 1~6 个空位，且不能包含选项。');
+      throw new ApplicationError('INVALID_INPUT', '填空题须提供 1~4 个空位，且不能包含选项。');
     }
     assertUniqueIds(blanks, '填空题的空位');
   } else {
     if (!options || options.length < 3 || blanks?.length) {
-      throw new ApplicationError('INVALID_INPUT', '选择题须提供 3~6 个选项，且不能包含空位。');
+      throw new ApplicationError('INVALID_INPUT', '选择题须提供 3~5 个选项，且不能包含空位。');
     }
     assertUniqueIds(options, '选择题的选项');
   }
