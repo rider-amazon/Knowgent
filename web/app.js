@@ -1522,8 +1522,93 @@ function updateConversation(id,scrollToEnd=false){
   pane.queue.hidden=!pane.queue.childNodes.length;pane.stop.hidden=!running;const isDisabled=locked;pane.setDisabled?.(isDisabled,isDisabled?(finalized?'本次报告已提交；可从路线图打开新的教学。':'该会话已结束。'):undefined);pane.submit.disabled=isDisabled||pane.submit.dataset.sending==='true';
 }
 function editQueued(t){const input=el('textarea',{rows:4,value:t.command.text,'aria-label':'待发消息文本'});const dlg=modal('编辑待发消息',field('消息',input),[btn('保存',act(async()=>{await command({type:'queue.edit',taskId:t.id,expectedRevision:t.revision,text:input.value});dlg.close();await refreshTasks();}),'primary')]);}
+async function openNextNodeDirectly(courseId,nodeId){
+  const prepared=await query({type:'teacher.prepare',courseId,...(nodeId?{nodeId}:{})});
+  const canAutoPick=prepared.predecessors.every(p=>p.reports.length===1);
+  if(canAutoPick){
+    const picked=Object.fromEntries(prepared.predecessors.map(p=>[p.node.id,p.reports[0].report.id]));
+    const {session}=await command({type:'session.open-teacher',courseId,nodeId:prepared.node.id,selection:{fingerprint:prepared.fingerprint,reports:picked}});
+    openSession(session);await refreshCatalog();return;
+  }
+  await startTeacher(courseId,nodeId);
+}
+function detourBanner(s,detour){
+  const status=detour.status;
+  const added=Array.isArray(detour.addedNodes)?detour.addedNodes:[];
+  const beforeCount=added.filter(n=>n.placement==='before').length;
+  const afterCount=added.filter(n=>n.placement==='after').length;
+  const headBadges=[];
+  if(status==='preparing')headBadges.push(el('span',{class:'detour-live-tag'},el('i',{class:'breathe-dot','aria-hidden':'true'}),'后台筹备中'));
+  if(status==='ready'){
+    if(beforeCount)headBadges.push(badge(`+${beforeCount} 节前置`,'accent'));
+    if(detour.splitCurrentNode||afterCount)headBadges.push(badge('拆轻本节','accent'));
+  }
+  if(status==='applied')headBadges.push(badge('已生效','accent'));
+  if(status==='failed')headBadges.push(badge('生成失败','warn'));
+
+  const title=status==='preparing'?'正在后台准备前置补课方案…'
+    :status==='ready'?'前置补课方案已就绪'
+    :status==='applied'?'已应用前置补课路线'
+    :'后台生成前置方案失败';
+  const summary=status==='failed'
+    ?(detour.error||'偏航方案未能生成，可重试或继续当前节点。')
+    :(detour.summaryForStudent||detour.diagnosis?.studentSummary||'检测到前置基础缺口，已为你准备更平缓的路线方案。');
+
+  const nodeChips=added.length?el('div',{class:'detour-nodes'},...added.map(n=>el('span',{class:`detour-node-chip ${n.placement}`},el('em',{},n.placement==='before'?'前置':'拆出'),n.title))):null;
+  const dismissAction=act(async()=>{
+    await command({type:'detour.dismiss',courseId:s.courseId,detourId:detour.id});
+    const h=histories.get(s.id);if(h)h.detour=null;
+    updateConversation(s.id);
+    notice('已保留原路线，可继续当前节点学习。');
+  });
+
+  const actions=[];
+  if(status==='preparing'){
+    actions.push(btn('先继续本节',dismissAction,'subtle result-card-btn'));
+  }else if(status==='ready'){
+    actions.push(
+      el('button',{type:'button',class:'button primary result-card-btn',onclick:act(async()=>{
+        const applied=await command({type:'detour.apply',courseId:s.courseId,detourId:detour.id});
+        await refreshCatalog();
+        await loadConversation(s.id);
+        notice('前置补课路线已生效，正在进入前置节点。');
+        if(applied?.nextNodeId)await openNextNodeDirectly(s.courseId,applied.nextNodeId);
+      })},icon('check',14),'应用并先学前置'),
+      el('button',{type:'button',class:'button result-card-btn',onclick:()=>openRoute(s.courseId,'proposal')},icon('graph',14),'查看对比'),
+      btn('先继续本节',dismissAction,'subtle result-card-btn'),
+    );
+  }else if(status==='applied'){
+    actions.push(
+      el('button',{type:'button',class:'button primary result-card-btn',onclick:act(()=>openNextNodeDirectly(s.courseId,detour.detourStartNodeId||detour.nodeId))},icon('right',14),'进入前置节点'),
+    );
+  }else if(status==='failed'){
+    actions.push(
+      el('button',{type:'button',class:'button primary result-card-btn',onclick:act(async()=>{
+        const list=await query({type:'task.list',sessionId:`$detour:${s.courseId}`});
+        const failedTask=[...list].reverse().find(t=>t.command?.type==='route.detour-patch'&&t.command?.detourId===detour.id&&['failed','interrupted','stopped'].includes(t.status));
+        if(!failedTask){notice('未找到可重试的后台任务，请继续对话。');return;}
+        rememberTask(await command({type:'task.retry',taskId:failedTask.id,confirm:true}));
+        await loadConversation(s.id);
+      })},icon('retry',14),'重试生成'),
+      btn('忽略',dismissAction,'subtle result-card-btn'),
+    );
+  }
+
+  return el('article',{class:`result-card detour-card detour-${status}`,'data-detour-id':detour.id},
+    el('div',{class:'result-card-icon','aria-hidden':'true'},icon('graph',18)),
+    el('div',{class:'detour-main'},
+      el('div',{class:'detour-head'},el('strong',{},title),...headBadges),
+      el('p',{class:'detour-summary'},summary),
+      nodeChips,
+      actions.length?el('div',{class:'detour-actions'},...actions):null,
+    ),
+  );
+}
 function sessionCards(s){
-  const cards=histories.get(s.id)?.cards??[],result=[];
+  const history=histories.get(s.id),cards=history?.cards??[],result=[];
+  if(s.role==='teacher'&&history?.detour&&history.detour.status!=='dismissed'){
+    result.push(detourBanner(s,history.detour));
+  }
   for(const card of cards){
     if(card.type==='route'){
       const target=card.target==='proposal'?'proposal':card.target==='legacy-draft'?'legacy-draft':'draft';
@@ -1542,15 +1627,69 @@ function sessionCards(s){
   for(const r of reports.get(s.courseId)??[]){
     if(s.role!=='main'&&r.teacherId!==s.id||s.role==='side')continue;
     const criteria=r.payload?.criteria??[],outcome=criteria.some(c=>c.outcome==='not_met')?'验证未通过':criteria.length&&criteria.every(c=>c.outcome==='met')?'验证通过':'尚未验证';
-    result.push(el('article',{class:'result-card'},el('div',{class:'result-card-icon','aria-hidden':'true'},icon('finish',18)),el('div',{class:'result-copy'},el('strong',{},reportText[r.status]??r.status),el('p',{},`路线 v${r.routeVersion} · ${timeLabel(r.createdAt)}`),r.status==='merged'?badge(outcome,outcome==='验证通过'?'accent':'warn'):null,r.reason?el('p',{},r.reason):null),r.status==='merged'&&s.role==='teacher'?el('div',{class:'result-card-actions'},ib('right','打开当前主线节点',act(()=>startTeacher(s.courseId)))):null));
+    const acceptedCount=r.acceptedProposedConceptIds?.length??0;
+    const proposedCount=r.payload?.proposedConcepts?.length??0;
+    const proposedBadge=r.status==='merged'&&acceptedCount
+      ?badge(`新补录 +${acceptedCount} 概念`,'accent')
+      :r.status==='pending'&&proposedCount
+      ?badge(`提议补录 ${proposedCount} 概念`,'warn')
+      :null;
+    result.push(el('article',{class:'result-card'},el('div',{class:'result-card-icon','aria-hidden':'true'},icon('finish',18)),el('div',{class:'result-copy'},el('strong',{},reportText[r.status]??r.status),el('p',{},`路线 v${r.routeVersion} · ${timeLabel(r.createdAt)}`),el('div',{class:'result-badges'},r.status==='merged'?badge(outcome,outcome==='验证通过'?'accent':'warn'):null,proposedBadge),r.reason?el('p',{},r.reason):null),el('div',{class:'result-card-actions'},btn('查看详情',()=>showReport(r),'subtle result-card-btn'),r.status==='merged'&&s.role==='teacher'?ib('right','打开当前主线节点',act(()=>startTeacher(s.courseId))):null)));
   }
   return result;
+}
+function proposedConceptsSection(report){
+  const list=report.payload?.proposedConcepts??[];
+  if(!list.length)return null;
+  const acceptedSet=new Set(report.acceptedProposedConceptIds??[]);
+  const conceptOutcomes={solid:'稳固',fragile:'薄弱',regressed:'回退',not_tested:'未检验'};
+  return el('section',{class:'report-proposed-block'},
+    el('h3',{},`动态补录概念（Known Set · ${list.length} 项）`),
+    ...list.map(item=>{
+      const statusBadge=report.status==='merged'
+        ?(acceptedSet.has(item.id)?badge('已合入 Known Set','accent'):badge('审查未接纳',''))
+        :report.status==='pending'?badge('待主教学审核','warn')
+        :badge('未合入','');
+      const outcomeLabel=item.outcome?conceptOutcomes[item.outcome]??item.outcome:'';
+      return el('article',{class:`report-proposed-card${report.status==='merged'&&acceptedSet.has(item.id)?' accepted':''}`},
+        el('div',{class:'report-proposed-head'},
+          el('strong',{},item.name),
+          statusBadge,
+          outcomeLabel?badge(outcomeLabel,item.outcome==='solid'?'accent':item.outcome==='fragile'?'warn':''):null,
+        ),
+        item.scopeNote?el('p',{class:'muted small'},`范围：${item.scopeNote}`):null,
+        item.reason?el('p',{class:'small'},`补录理由：${item.reason}`):null,
+        item.note?el('p',{class:'small'},`掌握观察：${item.note}`):null,
+        ...(item.evidence??[]).map(e=>el('blockquote',{},e.quote)),
+      );
+    }),
+  );
+}
+function conceptAssessmentsSection(report,route){
+  const list=report.payload?.conceptAssessments??[];
+  if(!list.length)return null;
+  const conceptMap=new Map((route?.concepts??[]).map(c=>[c.id,c.name]));
+  const acceptedSet=new Set(report.acceptedProposedConceptIds??[]);
+  const conceptOutcomes={solid:'稳固',fragile:'薄弱',regressed:'回退',not_tested:'未检验'};
+  return el('details',{},
+    el('summary',{},`概念掌握评估（${list.length} 项）`),
+    el('div',{class:'report-concepts-list'},
+      ...list.map(item=>el('div',{class:'report-concept-row'},
+        el('div',{class:'report-proposed-head'},
+          el('strong',{},conceptMap.get(item.conceptId)??item.conceptId),
+          badge(conceptOutcomes[item.outcome]??item.outcome,item.outcome==='solid'?'accent':item.outcome==='fragile'||item.outcome==='regressed'?'warn':''),
+          acceptedSet.has(item.conceptId)?badge('本节动态补录','accent'):null,
+        ),
+        item.note?el('p',{class:'small muted'},item.note):null,
+      )),
+    ),
+  );
 }
 function showReport(report){
   const outcomes={met:'通过',not_met:'未通过',not_tested:'尚未检验'};
   const route=(routeHistories.get(report.courseId)??[]).find(r=>r.version===report.routeVersion)??courseRoutes.get(report.courseId);
   const node=route?.nodes.find(n=>n.id===report.nodeId);
-  const content=el('div',{class:'form-stack'},el('h3',{},'节点完成情况'),report.payload.completionSummary?el('p',{},report.payload.completionSummary):null,el('p',{},reportText[report.status]??report.status),el('p',{class:'muted'},`路线 v${report.routeVersion} · ${timeLabel(report.createdAt)}`),el('p',{},report.payload.activityCompleted?'教学活动已完成':'教学活动尚未完成'),...report.payload.criteria.map(c=>el('section',{},el('h3',{},`标准 ${c.index+1} · ${outcomes[c.outcome]??c.outcome}`),node?.criteria[c.index]?el('p',{},node.criteria[c.index]):null,el('p',{},c.reason??''),...c.evidence.map(e=>el('blockquote',{},e.quote)))),el('details',{},el('summary',{},'学生学习过程'),learningProcessView(report)),report.reason?el('p',{},`审查意见：${report.reason}`):null);
+  const content=el('div',{class:'form-stack'},el('h3',{},'节点完成情况'),report.payload.completionSummary?el('p',{},report.payload.completionSummary):null,el('p',{},reportText[report.status]??report.status),el('p',{class:'muted'},`路线 v${report.routeVersion} · ${timeLabel(report.createdAt)}`),el('p',{},report.payload.activityCompleted?'教学活动已完成':'教学活动尚未完成'),...report.payload.criteria.map(c=>el('section',{},el('h3',{},`标准 ${c.index+1} · ${outcomes[c.outcome]??c.outcome}`),node?.criteria[c.index]?el('p',{},node.criteria[c.index]):null,el('p',{},c.reason??''),...c.evidence.map(e=>el('blockquote',{},e.quote)))),proposedConceptsSection(report),conceptAssessmentsSection(report,route),el('details',{},el('summary',{},'学生学习过程'),learningProcessView(report)),report.reason?el('p',{},`审查意见：${report.reason}`):null);
   const dlg=modal('教学报告',content,[btn('刷新审查状态',act(async()=>{const data=await query({type:'report.list',courseId:report.courseId});reports.set(report.courseId,data.reports);const latest=data.reports.find(r=>r.id===report.id);if(latest)showReport(latest);updateConversation(report.teacherId);})),btn('关闭',()=>dlg.close())]);
 }
 async function finish(s){const existing=(reports.get(s.courseId)??[]).find(r=>r.teacherId===s.id);if(existing){showReport(existing);return;}if(!await confirmAction('结束并提交？','后端会保存本节点报告，并排队交给主教学审查。通过后也不会自动开始下一节点。','提交报告'))return;rememberTask(await command({type:'session.finish',sessionId:s.id}));await refreshTasks();}
@@ -1900,13 +2039,22 @@ function receive(event,replay=false){
     }
     return;
   }
+  if(event.type==='detour.updated'){
+    if(id&&event.detour){
+      const h=histories.get(id);
+      if(h){h.detour=event.detour.status==='dismissed'?null:event.detour;if(!replay)updateConversation(id);}
+      else if(!replay)void loadConversation(id).catch(()=>{});
+    }
+    if(!replay&&(event.detour?.status==='ready'||event.detour?.status==='applied'))refreshSoon();
+    return;
+  }
   if(event.type==='run.failed'){const p=partials.get(id);if(p&&(!event.runId||p.runId===event.runId))partials.delete(id);}
   if(event.type==='run.completed'){const p=partials.get(id);if(p){p.done=true;p.activeTool=null;}}
   if(replay)return;
   if(event.type==='data.deleted'){removeLocal(event.courseId,id);refreshSoon();return;}
   if(['message.delta','thinking.delta','tool.started','tool.completed'].includes(event.type)){updateConversation(id);return;}
   if(event.type==='run.started'){updateConversation(id);void loadConversation(id).catch(()=>{});return;}
-  if(id&&['run.started','run.completed','run.failed','message.completed','card.created','session.compacted'].includes(event.type))void loadConversation(id).catch(()=>{});
+  if(id&&['run.started','run.completed','run.failed','message.completed','card.created','card.updated','session.compacted'].includes(event.type))void loadConversation(id).catch(()=>{});
   if(event.type.startsWith('session.')||event.type==='course.updated'||event.type==='report.updated'||event.type==='card.route-applied'||event.type==='progress.changed')refreshSoon();
 }
 async function refreshVisible(){await Promise.allSettled([...new Set([activeSession()?.id,sideSession()?.id].filter(Boolean))].map(loadConversation));}

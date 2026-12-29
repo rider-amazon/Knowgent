@@ -37,11 +37,28 @@ function latestConceptEvidence(reports = [], conceptId) {
   return hit;
 }
 
+function proposedConceptMeta(reports = []) {
+  const map = new Map();
+  const merged = reports
+    .filter(r => r.status === 'merged')
+    .slice()
+    .sort((a, b) => Date.parse(a.createdAt || 0) - Date.parse(b.createdAt || 0));
+  for (const r of merged) {
+    const accepted = new Set(r.acceptedProposedConceptIds ?? []);
+    if (!accepted.size) continue;
+    for (const p of (r.payload?.proposedConcepts ?? [])) {
+      if (accepted.has(p.id)) map.set(p.id, { reason: p.reason || '', nodeId: r.nodeId });
+    }
+  }
+  return map;
+}
+
 function buildCourseGraphData(course, route, knownSet = [], reports = []) {
   const concepts = route?.concepts ?? [];
   const relations = route?.conceptRelations ?? [];
   const nodesDef = route?.nodes ?? [];
   const knownMap = new Map(knownSet.map(k => [k.conceptId, k]));
+  const proposedMap = proposedConceptMeta(reports);
 
   const nodes = concepts.map((c, idx) => {
     const firstNodeIdx = nodesDef.findIndex(n => (n.conceptIds ?? []).includes(c.id));
@@ -50,6 +67,7 @@ function buildCourseGraphData(course, route, knownSet = [], reports = []) {
     const ks = knownMap.get(c.id);
     const status = ks?.status ?? 'unseen';
     const ev = latestConceptEvidence(reports, c.id);
+    const proposed = proposedMap.get(c.id);
     return {
       id: c.id,
       name: c.name,
@@ -59,6 +77,8 @@ function buildCourseGraphData(course, route, knownSet = [], reports = []) {
       course: course.title,
       courseId: course.id,
       status,
+      isProposed: Boolean(proposed),
+      proposedReason: proposed?.reason || '',
       note: ev?.note || c.scopeNote || (status === 'unseen' ? '尚未学习该概念。' : `当前状态：${STATUS_META[status]?.label ?? status}`),
       quote: ev?.quote || '',
       updatedAt: ev?.createdAt ?? 0,
@@ -104,6 +124,10 @@ function buildProfileGraphData(courseEntries) {
       } else {
         idRemap.set(fullKey, existing.id);
         if (!existing.courses.includes(n.course)) existing.courses.push(n.course);
+        if (n.isProposed) {
+          existing.isProposed = true;
+          if (n.proposedReason && !existing.proposedReason) existing.proposedReason = n.proposedReason;
+        }
         const existingRank = existing.status === 'unseen' ? -1 : existing.updatedAt;
         const incomingRank = n.status === 'unseen' ? -1 : n.updatedAt;
         if (incomingRank > existingRank || (incomingRank === existingRank && existing.status === 'unseen' && n.status !== 'unseen')) {
@@ -673,11 +697,14 @@ export function knownSetView(container, tab, ctx) {
           el('span', { class: `ks-dot-swatch ${st.cls}` }),
           el('strong', {}, n.name),
           el('span', { class: `badge ${st.cls}` }, st.label),
+          n.isProposed ? el('span', { class: 'badge accent' }, '动态补录') : null,
         ),
         ib('close', '关闭详情', hidePopover, { class: 'icon-button row-action' }),
       ),
       el('p', { class: 'muted small' }, `${n.courses?.length > 1 ? n.courses.join(' / ') : n.course} · ${n.nodeTitle}`),
+      n.scopeNote && n.scopeNote !== n.note ? el('p', { class: 'muted small' }, `定义范围：${n.scopeNote}`) : null,
       el('p', { class: 'ks-pop-note' }, n.note),
+      n.isProposed && n.proposedReason ? el('p', { class: 'muted small' }, `补录说明：${n.proposedReason}`) : null,
     );
     popover.hidden = false;
   }
@@ -859,12 +886,13 @@ export function knownSetView(container, tab, ctx) {
       const isQuiet = isProfile && n.status === 'unseen';
       const dotR = isQuiet ? 4.6 : 6.5;
       const ringR = isQuiet ? 10 : 12;
-      const g = svgEl('g', { class: `ks-node ${st.cls}${isQuiet ? ' ks-unseen-quiet' : ''}`, 'data-id': n.id });
+      const g = svgEl('g', { class: `ks-node ${st.cls}${isQuiet ? ' ks-unseen-quiet' : ''}${n.isProposed ? ' ks-proposed' : ''}`, 'data-id': n.id });
       const hit = svgEl('circle', { r: 18, class: 'ks-hit' });
       const ring = svgEl('circle', { r: ringR, class: 'ks-focus-ring' });
+      const proposedRing = n.isProposed ? svgEl('circle', { r: dotR + 3.4, class: 'ks-proposed-ring' }) : null;
       const dot = svgEl('circle', { r: dotR, class: 'ks-dot' });
       const label = Object.assign(svgEl('text', { y: isQuiet ? 18 : 22, 'text-anchor': 'middle', class: 'ks-label' }), { textContent: n.name });
-      g.append(hit, ring, dot, label);
+      g.append(hit, ring, ...(proposedRing ? [proposedRing] : []), dot, label);
       g.addEventListener('pointerenter', () => { hoveredId = n.id; });
       g.addEventListener('pointerleave', () => { if (hoveredId === n.id) hoveredId = null; });
       g.addEventListener('pointerdown', ev => {
