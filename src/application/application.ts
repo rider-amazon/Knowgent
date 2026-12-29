@@ -69,12 +69,14 @@ export class TeachingApplication implements ApplicationApi {
   private learnerBasis(courseId:string):string {try{return this.planning?.get(courseId).input.basis??'';}catch(e){if(e instanceof ApplicationError&&e.code==='NOT_FOUND')return '';throw e;}}
 
   private runtimeOptions(id: string): RuntimeOpenOptions {
-    const extra=this.extraBindings?.(id) ?? {};
-    if (this.stored.get(id)?.view.role === 'side') return { reference: this.stored.get(id)?.reference, allowEmpty: false, readFile:extra.readFile, listFiles:extra.listFiles, documents:extra.documents, web:extra.web };
+    const { consumeSteering, ...extra } = this.extraBindings?.(id) ?? {};
+    const role = this.stored.get(id)?.view.role;
+    if (role === 'side') return { reference: this.stored.get(id)?.reference, allowEmpty: false, readFile:extra.readFile, listFiles:extra.listFiles, documents:extra.documents, web:extra.web };
     const bindings = this.learning?.bindings(id);
     return { reference: this.stored.get(id)?.reference, allowEmpty: (this.conversations.get(id)?.length ?? 0) === 0,
       ...(bindings ? { bindings: {
         ...extra,
+        ...(role === 'teacher' && consumeSteering ? { consumeSteering } : {}),
         readLearningProcess:(nodeId:string)=>{const record=this.stored.get(id)!;if(record.view.role!=='teacher')throw new ApplicationError('FORBIDDEN','仅当前 teacher 可读取选定报告。');const item=record.learningHistory?.find(h=>h.nodeId===nodeId);if(!item)throw new ApplicationError('FORBIDDEN','该节点没有本次选定的有效报告。');return {nodeId,title:item.title,reportId:item.report.id,sourceCriteria:item.criteria,learningProcess:item.report.payload.learningProcess??null,...(!item.report.payload.learningProcess?{legacy:'旧报告没有独立学习过程；以下为原始逐项理由与证据，不是新生成的过程记录。',criteria:item.report.payload.criteria}: {})};},
         readMainContext: () => {
           const view = this.sessions.get(id)!;

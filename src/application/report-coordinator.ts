@@ -65,7 +65,7 @@ function normalizeEvidenceWhitespace(text: string): string {
   return text.replace(/\r\n?/g, '\n').replace(/\\\s+/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-function matchesOriginalQuote(originalText: string, quote: string): boolean {
+export function matchesOriginalQuote(originalText: string, quote: string): boolean {
   if (originalText.includes(quote)) return true;
   const normQuote = normalizeEvidenceWhitespace(quote);
   return normQuote.length > 0 && normalizeEvidenceWhitespace(originalText).includes(normQuote);

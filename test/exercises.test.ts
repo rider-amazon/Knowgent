@@ -163,7 +163,12 @@ async function setup() {
   models.registerNativeProvider(provider.provider);
   vi.mocked(configuredModel).mockResolvedValue({ runtime: models, model: provider.getModel() });
 
-  const app = new TeachingBackend(join(root, 'data'), { model: { provider: 'offline', model: 'test' } });
+  const app = new TeachingBackend(join(root, 'data'), {
+    model: { provider: 'offline', model: 'test' },
+    observerRunner: async () => ({
+      action: 'none', recurringGaps: [], teachingAntiPatterns: [], nextTurnSteering: '', rationale: '对话无需干预。',
+    }),
+  });
   apps.push(app);
   const { session: main } = data<{ session: SessionView }>(await app.execute({ type: 'teaching.create', title: '循环求和', workspace: root }));
   data(await app.execute({
@@ -232,7 +237,10 @@ describe('Teacher 题卡后端闭环', () => {
     expect(await app.execute({ type: 'exercise.submit', sessionId: main.id, exerciseId: first.id, action: 'skip' }))
       .toMatchObject({ ok: false, error: { code: 'FORBIDDEN' } });
 
-    provider.setResponses([toolResponse('present_exercise', fill), fauxAssistantMessage('收到你的答案，再试一道填空。')]);
+    provider.setResponses([context => {
+      expect(getCurrentTools(context.messages).map(tool => tool.name)).not.toContain('present_exercise');
+      return fauxAssistantMessage('收到你的答案，循环累加结果是 6。');
+    }]);
     const answerCommand = { type: 'exercise.submit', requestId: 'answer-1', sessionId, exerciseId: first.id, action: 'answer', selectedOptionIds: ['B'], rationale: '0 + 1 + 2 + 3 = 6' };
     const answer = data<{ exercise: ExerciseRecord; task: Task }>(await app.execute(answerCommand));
     expect(answer.exercise).toMatchObject({ status: 'submitted', submission: { action: 'answer', selectedOptionIds: ['B'] } });
@@ -241,6 +249,15 @@ describe('Teacher 题卡后端闭环', () => {
     expect(data(await app.execute(answerCommand))).toEqual(answer);
     expect(await app.execute({ ...answerCommand, requestId: 'answer-again' })).toMatchObject({ ok: false, error: { code: 'CONFLICT' } });
 
+    expect(await exercises(app, sessionId)).toEqual([answer.exercise]);
+    provider.setResponses([
+      context => {
+        expect(getCurrentTools(context.messages).map(tool => tool.name)).toContain('present_exercise');
+        return toolResponse('present_exercise', fill);
+      },
+      fauxAssistantMessage('试试填空。'),
+    ]);
+    await send('好。');
     const [, second] = await exercises(app, sessionId);
     expect(second).toMatchObject({ status: 'pending', exercise: fill });
 
@@ -256,6 +273,7 @@ describe('Teacher 题卡后端闭环', () => {
     expect(events.filter(e => e.type === 'exercise.updated')).toMatchObject([{ exercise: answer.exercise }, { exercise: skipped.exercise }]);
 
     const answerText = String(answer.task.command.text);
+    const normalizedAnswerQuote = answerText.replace(/\s+/g, ' ');
     const skipText = String(skipped.task.command.text);
     expect((await conversation()).messages.filter(m => m.role === 'user').map(m => m.text))
       .toEqual(expect.arrayContaining([expect.stringContaining('补充理由：0 + 1 + 2 + 3 = 6'), expect.stringContaining('[暂不作答 · 跳过交互题]')]));
@@ -284,7 +302,7 @@ describe('Teacher 题卡后端闭环', () => {
         return toolResponse('submit_report', {
           activityCompleted: true,
           completionSummary: '学生正确完成循环求和，跳过了一项填空。',
-          criteria: [{ index: 0, assessment: 'student_answer_meets_standard', reason: '独立算出正确结果。', evidence: [ref(answerText)] }],
+          criteria: [{ index: 0, assessment: 'student_answer_meets_standard', reason: '独立算出正确结果。', evidence: [{ ...ref(answerText), quote: normalizedAnswerQuote }] }],
           learningProcess: [{ topic: '循环次数', observation: '学生明确跳过填空，要求先理解循环次数。', evidence: [ref(skipText)] }],
         });
       },
@@ -303,7 +321,7 @@ describe('Teacher 题卡后端闭环', () => {
     const [report] = app.store.reports(teacher.courseId);
     const [answerRef] = report.payload.criteria[0].evidence;
     const [skipRef] = report.payload.learningProcess![0].evidence;
-    expect(answerRef.quote).toBe(answerText);
+    expect(answerRef.quote).toBe(normalizedAnswerQuote);
     expect(skipRef.quote).toBe(skipText);
     await expect(app.runtime.readOriginal(sessionId, answerRef.entryId)).resolves.toEqual({ role: 'user', text: answerText });
     await expect(app.runtime.readOriginal(sessionId, skipRef.entryId)).resolves.toEqual({ role: 'user', text: skipText });

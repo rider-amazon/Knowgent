@@ -1,6 +1,7 @@
 import { realpath, lstat, readFile, unlink } from 'node:fs/promises';
 import { resolve, join, dirname } from 'node:path';
 import { FINISH_PROMPT, reportEvidence } from '../domain/reports.ts';
+import { matchesOriginalQuote } from './report-coordinator.ts';
 import type { OriginalMessage } from './learning-ports.ts';
 import type { TeachingBackend } from './backend.ts';
 import { ApplicationError } from './errors.ts';
@@ -23,7 +24,7 @@ export async function deleteHistory(backend:TeachingBackend,c:{type:'teaching.de
     for(const {path,ref} of reportEvidence(report.payload)){
       const saved=store.object<Array<OriginalMessage & {entryId:string}>>('report-evidence',key)?.find(e=>e.entryId===ref.entryId);
       const message=originals.get(ref.entryId)??saved??await backend.runtime.readOriginal(key,ref.entryId, true);
-      if(!message||message.role!=='user'||message.text===FINISH_PROMPT||!message.text.includes(ref.quote))throw new ApplicationError('CONFLICT',`报告证据无法完整保留：${path} (entryId=${ref.entryId})，已取消删除。`);
+      if(!message||message.role!=='user'||message.text===FINISH_PROMPT||!matchesOriginalQuote(message.text,ref.quote))throw new ApplicationError('CONFLICT',`报告证据无法完整保留：${path} (entryId=${ref.entryId})，已取消删除。`);
       originals.set(ref.entryId,{...message,entryId:ref.entryId});
     }
   }
@@ -44,7 +45,7 @@ export async function deleteHistory(backend:TeachingBackend,c:{type:'teaching.de
   store.put('deleting',key,courseId,{courseId,sessionIds:records.map(r=>r.view.id),status:'deleting'});core.retire(records.map(r=>r.view.id));
   try{
     const sessionIds = records.map(record => record.view.id);
-    await scheduler.block(c.type === 'teaching.delete' ? [...sessionIds, '$detour:' + courseId] : sessionIds);
+    await scheduler.block(c.type === 'teaching.delete' ? [...sessionIds, '$detour:' + courseId, '$observer:' + courseId] : sessionIds);
     await core.forget(sessionIds);
     for(const p of files)await unlink(p);
     store.transaction(()=>{if(c.type==='teaching.delete')store.deleteCourse(courseId);else if(c.type==='session.delete'&&records[0].view.role!=='side'){store.put('report-evidence',key,courseId,[...originals.values()]);store.deleteConversation(key);}else store.deleteSide(c.sessionId);store.remove('deleting',key);store.put('deleted',key,'',{deleted:true});for(const r of records)store.put('deleted',r.view.id,'',{deleted:true});});

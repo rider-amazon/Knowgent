@@ -45,6 +45,7 @@ export interface WebTools {
   fetch(url: string, signal?: AbortSignal): Promise<unknown>;
 }
 export interface RuntimeBindings {
+  consumeSteering?: () => string | undefined;
   readLearningProcess?(nodeId:string):unknown;
   suggestFinish?():unknown;
   suggestDetour?(input: unknown): unknown;

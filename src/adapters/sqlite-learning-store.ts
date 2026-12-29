@@ -172,6 +172,7 @@ export class SqliteLearningStore implements PlanningStore {
     this.db.prepare('DELETE FROM messages WHERE session_id=?').run(id);
     this.db.prepare("DELETE FROM backend_objects WHERE (kind IN ('grant','task','card','exercise') AND json_extract(data,'$.sessionId')=?) OR (kind='receipt' AND (json_extract(data,'$.result.data.sessionId')=? OR json_extract(data,'$.result.data.session.id')=? OR json_extract(data,'$.result.data.exercise.sessionId')=?))").run(id,id,id,id);
     this.db.prepare("DELETE FROM backend_objects WHERE kind='operation' AND json_extract(data,'$.sessionId')=?").run(id);
+    this.remove('observer', id);
   }
   deleteSide(id: string): void {
     const session = this.sessions().find(s => s.view.id === id);

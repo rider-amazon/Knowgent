@@ -111,6 +111,9 @@ export function validateExerciseSubmission(record: ExerciseRecord, input: Omit<E
   return { ...submission, selectedOptionIds };
 }
 
+export const EXERCISE_SKIP_PREFIX = '[暂不作答 · 跳过交互题] ';
+export const EXERCISE_ANSWER_PREFIX = '[交互题作答] ';
+
 export function formatExerciseUserMessage(record: ExerciseRecord, submission: ExerciseSubmission): string {
   const { prompt, kind, options, blanks } = record.exercise;
   const characters = Array.from(prompt.trim().replace(/\s+/g, ' '));
@@ -119,12 +122,12 @@ export function formatExerciseUserMessage(record: ExerciseRecord, submission: Ex
   if (submission.action === 'skip') {
     const reason = submission.note ?? submission.rationale;
     return [
-      '[暂不作答 · 跳过交互题] ' + summary,
+      EXERCISE_SKIP_PREFIX + summary,
       reason ? '跳过原因：' + reason : '本题暂不作答，请先讲清机制或换个方式引导。',
     ].join('\n');
   }
 
-  const lines = ['[交互题作答] ' + summary];
+  const lines = [EXERCISE_ANSWER_PREFIX + summary];
   if (kind === 'fill_blank') {
     for (const blank of blanks ?? []) {
       const answers = submission.blankAnswers ?? {};
