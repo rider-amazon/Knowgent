@@ -9,21 +9,31 @@ import { projectKnownSet, type ConceptDefinition, type ConceptRelationType, type
 export interface ConceptProjection {
   currentConcepts: ConceptDefinition[];
   knownAnchors: Array<{ conceptId: string; name: string; status: KnownSetEntry['status']; relation: ConceptRelationType | 'shared'; sourceNodeId: string; note?: string }>;
+  otherFragileConcepts?: Array<{ conceptId: string; name: string; status: 'fragile' | 'regressed'; sourceNodeId: string; note?: string }>;
   futureBoundary: Array<{ conceptId: string; name: string; nodeId: string; status: 'unseen' }>;
 }
+
+const MAX_OTHER_FRAGILE_CONCEPTS = 6;
 
 export function localConceptProjection(route: RouteView, states: NodeStateView[], reports: TeachingReport[], index: number): ConceptProjection {
   const definitions = route.concepts ?? [];
   const currentIds = new Set(route.nodes[index].conceptIds ?? []);
   const relations = route.conceptRelations ?? [];
   const prerequisites = relations.filter(relation => relation.type === 'requires');
-  const directPrerequisites = new Set(prerequisites.filter(relation => currentIds.has(relation.from)).map(relation => relation.to));
-  const secondHopPrerequisites = new Set(prerequisites.filter(relation => directPrerequisites.has(relation.from)).map(relation => relation.to));
+  const directLinkedIds = new Set<string>();
+  for (const relation of relations) {
+    if (currentIds.has(relation.from) && !currentIds.has(relation.to)) directLinkedIds.add(relation.to);
+    if (currentIds.has(relation.to) && !currentIds.has(relation.from)) directLinkedIds.add(relation.from);
+  }
+  const secondHopPrerequisites = new Set(prerequisites.filter(relation => directLinkedIds.has(relation.from)).map(relation => relation.to));
   const previous = route.nodes.slice(0, index);
+  const previousIndex = new Map(previous.map((node, i) => [node.id, i]));
   reports = reports.filter(report => report.status === 'merged' && report.courseId === route.courseId && previous.some(node => node.id === report.nodeId));
+  const sortedAssessments = reports.slice().sort((a,b) => Date.parse(a.createdAt)-Date.parse(b.createdAt)).flatMap(r => r.payload.conceptAssessments ?? []);
   const encountered = new Set([...previous.flatMap(node => node.conceptIds ?? []), ...currentIds]);
   const known = projectKnownSet(route, states, reports);
   const knownAnchors: ConceptProjection['knownAnchors'] = [];
+  const otherFragileCandidates: Array<{ recency: number; item: NonNullable<ConceptProjection['otherFragileConcepts']>[number] }> = [];
   for (const concept of definitions) {
     const source = previous.findLast(node => node.conceptIds?.includes(concept.id));
     if (!source) continue;
@@ -39,16 +49,33 @@ export function localConceptProjection(route: RouteView, states: NodeStateView[]
       if (secondHopPrerequisites.has(concept.id)) types.add('requires');
     }
     const entry = known.find(item => item.conceptId === concept.id)!;
-    const assessment = reports.slice().sort((a,b) => Date.parse(a.createdAt)-Date.parse(b.createdAt)).flatMap(r => r.payload.conceptAssessments ?? []).findLast(a => a.conceptId === concept.id && a.outcome !== 'not_tested');
-    for (const relation of types) knownAnchors.push({ conceptId: concept.id, name: concept.name, status: entry.status, relation, sourceNodeId: entry.evidenceRefs.at(-1)?.nodeId ?? source.id,
-      ...(assessment ? { note: assessment.note } : {}) });
+    const assessment = sortedAssessments.findLast(a => a.conceptId === concept.id && a.outcome !== 'not_tested');
+    const sourceNodeId = entry.evidenceRefs.at(-1)?.nodeId ?? source.id;
+    if (types.size) {
+      for (const relation of types) knownAnchors.push({ conceptId: concept.id, name: concept.name, status: entry.status, relation, sourceNodeId,
+        ...(assessment ? { note: assessment.note } : {}) });
+    } else if (entry.status === 'fragile' || entry.status === 'regressed') {
+      otherFragileCandidates.push({
+        recency: previousIndex.get(sourceNodeId) ?? previousIndex.get(source.id) ?? -1,
+        item: { conceptId: concept.id, name: concept.name, status: entry.status, sourceNodeId, ...(assessment ? { note: assessment.note } : {}) },
+      });
+    }
   }
+  const otherFragileConcepts = otherFragileCandidates
+    .sort((a, b) => b.recency - a.recency)
+    .slice(0, MAX_OTHER_FRAGILE_CONCEPTS)
+    .map(entry => entry.item);
   const futureBoundary: ConceptProjection['futureBoundary'] = [];
   for (const node of route.nodes.slice(index + 1)) for (const id of node.conceptIds ?? []) {
     const definition = definitions.find(c => c.id === id);
     if (!encountered.has(id) && definition) { futureBoundary.push({ conceptId: id, name: definition.name, nodeId: node.id, status: 'unseen' }); encountered.add(id); }
   }
-  return structuredClone({ currentConcepts: definitions.filter(c => currentIds.has(c.id)), knownAnchors, futureBoundary });
+  return structuredClone({
+    currentConcepts: definitions.filter(c => currentIds.has(c.id)),
+    knownAnchors,
+    ...(otherFragileConcepts.length ? { otherFragileConcepts } : {}),
+    futureBoundary,
+  });
 }
 
 export function prepareTeacher(course:CourseView,route:RouteView|undefined,states:NodeStateView[],reports:TeachingReport[],nodeId:string,basis='',reader?:CourseReader){

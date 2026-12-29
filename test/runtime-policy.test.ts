@@ -71,14 +71,16 @@ function originalEvidence(context: { messages: unknown[] }, answer: string) {
 }
 async function answerAndFinish(f: Awaited<ReturnType<typeof fixture>>, answer: string, assessment: Assessment) {
   f.provider.setResponses([(context) => {
-    expect(getCurrentTools(context.messages).map((tool) => tool.name).sort()).toEqual(['read_current_node', 'read_learning_process', 'read_observations']);
+    expect(getCurrentTools(context.messages).map((tool) => tool.name).sort()).toEqual(['read_current_node', 'read_learning_process']);
     expect(getCurrentSystemPrompt(context.messages)).toContain('拒绝回答');
     return fauxAssistantMessage('请按标准展示作答。');
   }]);
   await execute(f.app, { type: 'message.send', sessionId: f.teacher, text: answer });
   f.provider.setResponses([
     (context) => {
-      expect(getCurrentTools(context.messages).map((tool) => tool.name)).toContain('submit_report');
+      const finishTools = getCurrentTools(context.messages).map((tool) => tool.name);
+      expect(finishTools).toContain('submit_report');
+      expect(finishTools).toContain('read_observations');
       return fauxAssistantMessage(fauxToolCall('read_observations', {}), { stopReason: 'toolUse' });
     },
     (context) => fauxAssistantMessage(fauxToolCall('submit_report', { completionSummary:'本次教学完成情况',learningProcess:[],activityCompleted: assessment !== 'no_student_answer', criteria: [{ index: 0, assessment, reason: '按原始学生作答观察', evidence: originalEvidence(context, answer) }] }), { stopReason: 'toolUse' }),
@@ -175,6 +177,9 @@ describe('真实适配分支的回合权限和正式回执', () => {
           { conceptId: 'c_ip', name: 'IP 数据报', status: 'fragile', relation: 'requires', sourceNodeId: 'n6', note: '对路由器改哪些字段仍存疑虑' },
           { conceptId: 'c_mac', name: 'MAC 地址', status: 'regressed', relation: 'requires', sourceNodeId: 'n4', note: '跨网段误以为目的MAC不变' },
         ],
+        otherFragileConcepts: [
+          { conceptId: 'c_subnet', name: '子网掩码划分', status: 'fragile', sourceNodeId: 'n3', note: '掩码前缀位数换算易错' },
+        ],
         futureBoundary: [{ conceptId: 'c_tcp', name: 'TCP', nodeId: 'n10', status: 'unseen' }],
       },
     }, { bindings: { submitReport: async () => { throw new Error('unused'); }, reviewReport: async () => { throw new Error('unused'); }, suggestFinish } });
@@ -206,6 +211,8 @@ describe('真实适配分支的回合权限和正式回执', () => {
       expect(seenPrompt).toContain('当前已知前置薄弱/回退提醒：');
       expect(seenPrompt).toContain('- IP 数据报（薄弱）：对路由器改哪些字段仍存疑虑');
       expect(seenPrompt).toContain('- MAC 地址（回退）：跨网段误以为目的MAC不变');
+      expect(seenPrompt).toContain('跨节未解决薄弱提醒（非直接连边，仅作雷区预警，勿为此跑题）：');
+      expect(seenPrompt).toContain('- 子网掩码划分（薄弱）：掩码前缀位数换算易错');
       expect(firstToolError).toBe(true);
       expect(suggestFinish).toHaveBeenCalledTimes(1);
     } finally {

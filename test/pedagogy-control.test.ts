@@ -42,6 +42,58 @@ describe('T4 局部星型投影', () => {
     const legacy = prepareTeacher(course, { ...route, concepts: undefined }, states, [], 'n2');
     expect(selectTeacherContext(legacy)).not.toHaveProperty('conceptProjection');
   });
+
+  it('两类前置传承：首跳 contrasts 后仍可 2-hop 触达 requires，且无连边的上游 fragile/regressed 归入 otherFragileConcepts', () => {
+    const pcaRoute: RouteView = {
+      courseId: course.id, version: 1, status: 'frozen',
+      concepts: [
+        { id: 'c_svd', name: 'SVD 结构条件', scopeNote: '正交矩阵与奇异值' },
+        { id: 'c_solid_unlinked', name: '矩阵迹', scopeNote: '特征值之和' },
+        { id: 'c_exp', name: '期望与方差', scopeNote: '标量性质' },
+        { id: 'c_var_combo', name: '线性组合方差', scopeNote: '协方差展开' },
+        { id: 'c_cov_mat', name: '协方差矩阵', scopeNote: 'C=(1/n)XX^T' },
+      ],
+      conceptRelations: [
+        { from: 'c_var_combo', to: 'c_exp', type: 'requires' },
+        { from: 'c_cov_mat', to: 'c_var_combo', type: 'contrasts' },
+      ],
+      nodes: [
+        { id: 'n_svd', title: 'SVD', goal: 'SVD', criteria: ['标准'], conceptIds: ['c_svd', 'c_solid_unlinked'] },
+        { id: 'n_var', title: '方差', goal: '方差', criteria: ['标准'], conceptIds: ['c_exp', 'c_var_combo'] },
+        { id: 'n_pca', title: 'PCA', goal: 'PCA', criteria: ['标准'], conceptIds: ['c_cov_mat'] },
+      ],
+    };
+    const pcaStates: NodeStateView[] = pcaRoute.nodes.map(node => ({ nodeId: node.id, status: '已完成', revision: 1 }));
+    const svdRep: TeachingReport = {
+      id: 'r_svd', courseId: course.id, nodeId: 'n_svd', teacherId: 't1', routeVersion: 1, stateRevision: 1, status: 'merged', createdAt: '2026-12-01',
+      payload: {
+        activityCompleted: true, criteria: [{ index: 0, outcome: 'met', reason: '完成', evidence }],
+        conceptAssessments: [
+          { conceptId: 'c_svd', outcome: 'fragile', note: '正交矩阵归一化易漏', evidence },
+          { conceptId: 'c_solid_unlinked', outcome: 'solid', note: '熟练', evidence },
+        ],
+      },
+    };
+    const varRep: TeachingReport = {
+      id: 'r_var', courseId: course.id, nodeId: 'n_var', teacherId: 't2', routeVersion: 1, stateRevision: 1, status: 'merged', createdAt: '2026-12-02',
+      payload: {
+        activityCompleted: true, criteria: [{ index: 0, outcome: 'met', reason: '完成', evidence }],
+        conceptAssessments: [
+          { conceptId: 'c_exp', outcome: 'solid', note: '稳固', evidence },
+          { conceptId: 'c_var_combo', outcome: 'solid', note: '稳固', evidence },
+        ],
+      },
+    };
+    const prepared = prepareTeacher(course, pcaRoute, pcaStates, [svdRep, varRep], 'n_pca');
+    const selected = selectTeacherContext(prepared, { fingerprint: prepared.fingerprint, reports: { n_svd: 'r_svd', n_var: 'r_var' } });
+    expect(selected.conceptProjection?.knownAnchors).toEqual([
+      { conceptId: 'c_exp', name: '期望与方差', status: 'solid', relation: 'requires', sourceNodeId: 'n_var', note: '稳固' },
+      { conceptId: 'c_var_combo', name: '线性组合方差', status: 'solid', relation: 'contrasts', sourceNodeId: 'n_var', note: '稳固' },
+    ]);
+    expect(selected.conceptProjection?.otherFragileConcepts).toEqual([
+      { conceptId: 'c_svd', name: 'SVD 结构条件', status: 'fragile', sourceNodeId: 'n_svd', note: '正交矩阵归一化易漏' },
+    ]);
+  });
 });
 
 describe('T7 原始学生消息证据核对', () => {
@@ -73,12 +125,22 @@ describe('T7 原始学生消息证据核对', () => {
     await coordinator.bindings('teacher').submitReport({ ...report.payload, conceptAssessments: [untested] });
     expect(saveReport).toHaveBeenCalledOnce();
   });
-  it('伪造概念引文拒绝保存', async () => {
+  it('伪造概念引文拒绝保存，但允许空白与换行规范化差异', async () => {
     const { coordinator, saveReport } = setup(); const payload = structuredClone(report.payload);
     const forged = [{ entryId: 'student', quote: '伪造原话' }];
     payload.conceptAssessments![0].evidence = forged;
     await expect(coordinator.bindings('teacher').submitReport(payload)).rejects.toThrow('Invalid evidence reference');
     expect(saveReport).not.toHaveBeenCalled();
+
+    const multiline = setup({
+      role: 'user',
+      text: '[交互题作答] 特征值为 $4,\\ -2,\\ 1$。\n- $\\operatorname{tr}(A)=$：3\n- $\\det(A)=$：-8',
+    });
+    const wsPayload = structuredClone(report.payload);
+    wsPayload.criteria[0].evidence = [{ entryId: 'student', quote: '$4, -2, 1$。 - $\\operatorname{tr}(A)=$：3 - $\\det(A)=$：-8' }];
+    wsPayload.conceptAssessments![0].evidence = [{ entryId: 'student', quote: '$\\det(A)=$：-8' }];
+    await multiline.coordinator.bindings('teacher').submitReport(wsPayload);
+    expect(multiline.saveReport).toHaveBeenCalledOnce();
   });
   it('教师消息和其他会话 entryId 不能作为学生证据，审查失真不能合并', async () => {
     const { coordinator, saveReport } = setup({ role: 'assistant', text: '独立回答' });

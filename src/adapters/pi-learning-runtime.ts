@@ -88,7 +88,7 @@ function studentObservations(branch: ReturnType<SessionManager['getBranch']>) {
   return observations;
 }
 
-const ordinaryTools = (role: RuntimeSessionSpec['role']) => role === 'teacher' ? ['read_current_node', 'read_observations', 'read_learning_process'] : role === 'side' ? ['read_context'] : [];
+const ordinaryTools = (role: RuntimeSessionSpec['role']) => role === 'teacher' ? ['read_current_node', 'read_learning_process'] : role === 'side' ? ['read_context'] : [];
 
 // Pi adapter with scripted fixtures and explicitly configured live providers.
 export class PiLearningRuntime implements SessionRuntime {
@@ -143,6 +143,10 @@ export class PiLearningRuntime implements SessionRuntime {
           .filter((a) => a.status === 'fragile' || a.status === 'regressed')
           .map((a) => `   - ${a.name}（${a.status === 'regressed' ? '回退' : '薄弱'}）${a.note ? `：${a.note}` : ''}`)
       : [];
+    const otherFragileReminders = spec.role === 'teacher'
+      ? (spec.conceptProjection?.otherFragileConcepts ?? [])
+          .map((a) => `   - ${a.name}（${a.status === 'regressed' ? '回退' : '薄弱'}）${a.note ? `：${a.note}` : ''}`)
+      : [];
     const resourceLoader: ResourceLoader = {
       getExtensions: () => ({ extensions: [], errors: [], runtime: createExtensionRuntime() }),
       getSkills: () => ({ skills: [], diagnostics: [] }), getPrompts: () => ({ prompts: [], diagnostics: [] }),
@@ -166,7 +170,7 @@ export class PiLearningRuntime implements SessionRuntime {
    - 例2（跳过题卡求讲解）学生跳过题卡说“还没分清列空间和秩，想先听讲”。
      ❌ 错误：补两句定义后立刻再发一张新题卡。
      ✅ 正确：只举 1 个含成比例列的具体 2×2 矩阵拆清卡点，结尾问“这样对比清楚了吗？清楚了我再换个小例子让你练”，不发题卡。
-4. 善用前置认知：${spec.conceptProjection ? '围绕 conceptProjection.currentConcepts 聚焦本节核心；若下方列出了薄弱或回退的前置概念，在涉及它的环节主动用 1 个短问题点破确认，不要视而不见。' : '参考 previousLearning 了解前序完成情况。'}若学生疑似旧错复发，可按需用 read_learning_process 核对，但历史错误只用于改进讲解，不判本次失败。${fragileReminders.length ? `\n   当前已知前置薄弱/回退提醒：\n${fragileReminders.join('\n')}` : ''}
+4. 善用前置认知：${spec.conceptProjection ? '围绕 conceptProjection.currentConcepts 聚焦本节核心；将前置认知按两类区别使用：① 直接相关前置（knownAnchors）用作本节脚手架，稳固的直接复用不啰嗦，若下方列出了直接相关薄弱/回退提醒，在涉及它的环节主动用 1 个短问题点破确认，不要视而不见；② 跨节未解决薄弱提醒（otherFragileConcepts，非直接连边）仅作雷区预警，绝不要为了它们跑题去复习旧节，但本节一旦碰到相近机制或隐含技能时，不能默认学生已熟练，需放慢半拍点破。' : '参考 previousLearning 了解前序完成情况。'}若学生疑似旧错复发，可按需用 read_learning_process 核对，但历史错误只用于改进讲解，不判本次失败。${fragileReminders.length ? `\n   当前已知前置薄弱/回退提醒：\n${fragileReminders.join('\n')}` : ''}${otherFragileReminders.length ? `\n   跨节未解决薄弱提醒（非直接连边，仅作雷区预警，勿为此跑题）：\n${otherFragileReminders.join('\n')}` : ''}
 5. 真检验，严禁逼复读：学生仅说“懂了/差不多了/下一节吧”或拒绝回答、未展示理由时，都不算掌握，在学生表示“顺了/明白了”后再换一个具体小场景验证；学生答偏时直接用具体例子拆清卡点，绝不写出标准答案后逼学生照着复读。
 6. 守边界、严收尾：${spec.conceptProjection ? '学生追问 futureBoundary 里的未学概念时，礼貌肯定好奇心、一句话点明留到后续学，立即拉回本节主线，绝不提前展开机制或步骤。' : '超出本节范围的内容点到为止，拉回本节主线。'}仅当本节所有完成标准都经过学生真实作答验证，且学生没有未解疑问时，才调用 suggest_finish 建议收尾。${presentExercise ? '\n7. 单点轻量交互题（present_exercise）：仅在学生对当前子点已顺下来或主动要求练习时调用，优先用于检验单个易混概念辨析或 1 步具体小计算，少问“是不是/对不对”。每张题卡只考 **1 个子点**（填空 1~4 空，概念最多 1 个），严禁在一张题卡里用 1. 2. 3. 打包多道独立小题；调用前先写 1~2 句必要点评或承接再用一句话引导看下方题卡作答（不复述题干/选项/空位，不剧透答案）。学生刚提问、说不知道或跳过题卡的当轮，严禁调用；跳过不算有效作答。' : ''}
 
@@ -311,7 +315,7 @@ ${REVIEW_RULES}
         const created = presentExercise(params, entry.currentRunId) as ExerciseRecord;
         entry.exerciseCountInRun = count + 1;
         return {
-          content: [{ type: 'text', text: '已向学生展示交互题卡（ID: ' + created.id + '）。本轮回复请正常完成必要的上一题点评或 2~4 句机制讲解（如果尚未讲解），然后用 1 句话引导学生看下方题卡作答（也可跳过或自由提问）；仅不要重复抄写题干、选项或空位，也不要提前剧透答案。' }],
+          content: [{ type: 'text', text: '已向学生展示交互题卡（ID: ' + created.id + '）。本轮无需再调用其他工具；请只完成必要的上一轮简短承接（若尚未说明），再用 1 句话引导学生看下方题卡作答（也可跳过或自由提问）；不要复述题干、选项或空位，也严禁提前剧透或推导本题答案。' }],
           details: {},
         };
       },
@@ -378,10 +382,10 @@ ${REVIEW_RULES}
     try {
       const skipGuard = !options?.mode && spec.role === 'teacher' && text.startsWith('[暂不作答 · 跳过交互题] ');
       const chatTools = this.activeTools.get(id) ?? ordinaryTools(spec.role);
-      session.setActiveToolsByName(options?.mode === 'finish' ? [...ordinaryTools('teacher'), 'submit_report']
+      session.setActiveToolsByName(options?.mode === 'finish' ? [...ordinaryTools('teacher'), 'read_observations', 'submit_report']
         : options?.mode === 'review' ? ['review_report']
         : skipGuard ? chatTools.filter((tool) => tool !== 'present_exercise') : chatTools);
-      await session.sendCustomMessage({ customType: 'run-context', content: JSON.stringify({ mode: options?.mode ?? 'chat', reportSubmissionAuthorized: options?.mode === 'finish', reportReviewAuthorized: options?.mode === 'review', ...(skipGuard ? { exerciseDisabledAfterSkip: true } : {}), instruction: options?.mode === 'finish' ? '本轮为应用授权的 finish 收尾回合：请先用 read_observations 核对原始学生消息 entryId，再调用 submit_report。若本节现场补讲并经学生真实作答检验了原路线漏规划的核心概念（如缺失的关键前置），请主动通过 proposedConcepts 提议补录进 Knownset（随口过路词与未检验词勿提）。本轮结果仅以实际工具返回和应用回执为准。' : options?.mode === 'review' ? '本轮为应用授权的 review 审查回合：请核对原始学生消息与报告，若含 proposedConcepts 请结合 existingConcepts 逐条把关并填写 acceptedProposedConceptIds（全拒收填 []）。本轮结果仅以实际工具返回和应用回执为准。' : skipGuard ? '普通聊天（刚跳过题卡）：本轮已禁用 present_exercise，请先用具体小例子拆清学生卡点并把节奏权交回给学生，不要逼问。' : '普通聊天：没有提交或审查授权，不得宣称报告已提交或状态已合并。' }), display: false }, { triggerTurn: false });
+      await session.sendCustomMessage({ customType: 'run-context', content: JSON.stringify({ mode: options?.mode ?? 'chat', reportSubmissionAuthorized: options?.mode === 'finish', reportReviewAuthorized: options?.mode === 'review', ...(skipGuard ? { exerciseDisabledAfterSkip: true } : {}), instruction: options?.mode === 'finish' ? '本轮为应用授权的 finish 收尾回合：请先调用 read_observations 核对原始学生消息 entryId 与原文，再调用 submit_report；引用 [交互题作答] 时优先截取原文里的简洁片段（如具体答案值、选项或补充理由原文），不要自行改写 LaTeX 符号。若本节现场补讲并经学生真实作答检验了原路线漏规划的核心概念（如缺失的关键前置），请主动通过 proposedConcepts 提议补录进 Knownset（随口过路词与未检验词勿提）。本轮结果仅以实际工具返回和应用回执为准。' : options?.mode === 'review' ? '本轮为应用授权的 review 审查回合：请核对原始学生消息与报告，若含 proposedConcepts 请结合 existingConcepts 逐条把关并填写 acceptedProposedConceptIds（全拒收填 []）。本轮结果仅以实际工具返回和应用回执为准。' : skipGuard ? '普通聊天（刚跳过题卡）：本轮已禁用 present_exercise，请先用具体小例子拆清学生卡点并把节奏权交回给学生，不要逼问。' : '普通聊天：没有提交或审查授权，不得宣称报告已提交或状态已合并。' }), display: false }, { triggerTurn: false });
       if (spec.role === 'main' && entry.bindings?.readMainContext) {
         await session.sendCustomMessage({ customType: 'current-course', content: JSON.stringify(entry.bindings.readMainContext()), display: false }, { triggerTurn: false });
       }

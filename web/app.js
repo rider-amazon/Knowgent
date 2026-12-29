@@ -10,7 +10,7 @@ const store=(key,value)=>{try{localStorage.setItem(key,JSON.stringify(value));}c
 const key='teacher-workbench-v1';
 const empty=()=>({course:null,nav:'chat',tabs:[{id:'slot-0',type:'session',sessionId:null}],active:'slot-0',slot:'slot-0',side:[],sideActive:null,sideOpen:false,leftOpen:true,narrowLeft:false,narrowSide:false,width:270,sideWidth:350,sideMode:'normal',...read('teacher-side-layout',{}),sent:{},drafts:{},collapsed:{},sources:{}});
 let ui=empty(),instance=null,sequence=0,controller,connected=false,settings,streaming,refreshTimer;
-const courses=new Map(),sessions=new Map(),histories=new Map(),tasks=new Map(),partials=new Map(),courseRoutes=new Map(),routeHistories=new Map(),reports=new Map(),detailsVersion=new Map(),exerciseDrafts=new Map(),exerciseDockState=new Map();
+const courses=new Map(),sessions=new Map(),histories=new Map(),tasks=new Map(),partials=new Map(),courseRoutes=new Map(),routeHistories=new Map(),reports=new Map(),detailsVersion=new Map(),exerciseDrafts=new Map(),exerciseDockState=new Map(),liveRenderTimers=new Map();
 const panes=new Map();const paneCleanups={main:null,side:null},renderedIds={main:null,side:null};let navVersion=0,refreshChain=Promise.resolve();
 let settingsTaskView;
 const narrow=matchMedia('(max-width: 1000px)');
@@ -175,7 +175,7 @@ async function renameTeaching(c){
 }
 function removeLocal(courseId,sessionId){
   const ids=new Set(sessionId?[sessionId]:[...sessions.values()].filter(s=>s.courseId===courseId).map(s=>s.id));
-  for(const id of ids){sessions.delete(id);histories.delete(id);partials.delete(id);panes.delete(id);delete ui.drafts[id];delete ui.sent?.[id];delete ui.sources[id];}
+  for(const id of ids){cancelLiveRender(id);sessions.delete(id);histories.delete(id);partials.delete(id);panes.delete(id);delete ui.drafts[id];delete ui.sent?.[id];delete ui.sources[id];}
   for(const [id,task] of tasks)if(ids.has(task.sessionId)||(!sessionId&&task.courseId===courseId))tasks.delete(id);
   ui.tabs=ui.tabs.filter(t=>!ids.has(t.sessionId)&&(sessionId||t.courseId!==courseId));
   ui.side=ui.side.filter(t=>!ids.has(t.sessionId)&&(sessionId||t.courseId!==courseId));
@@ -876,6 +876,9 @@ function conversation(s,side=false){
     updateRailFade();
   }
   function updateTurnRail(turns){
+    const railSig=turns.map(t=>`${t.prompt?.slice(0,64)??''}\u0001${t.reply?.slice(0,140)??''}\u0001${t.createdAt??''}`).join('\u0000');
+    if(railSig===paneRef.lastRailSig&&turns.length===turnEntries.length&&turnEntries.every((entry,i)=>entry.el===turns[i]?.el))return;
+    paneRef.lastRailSig=railSig;
     hideTurnPreview();
     turnEntries=[];
     if(turns.length<2){turnRail.hidden=true;turnRail.replaceChildren();return;}
@@ -955,7 +958,7 @@ function conversation(s,side=false){
     conceptBar.hidden=collapsed||!paneRef.hasConcepts;
     requestAnimationFrame(()=>{if(transcript.isConnected)syncTurnHighlight();});
   };
-  paneRef={root,side,chatHead,conceptBar,hasConcepts:false,headerFold,refreshHeaderFold,applyHeaderCollapsed,messages,transcript,exerciseDock,queue,input,setDisabled,submit,stop,compose,reportAction,permBtn,updateContextRing,updateTurnRail,syncTurnHighlight,restoreScroll,paneState,repositionFloat:()=>applyExerciseFloatBox(paneRef)};
+  paneRef={root,side,chatHead,conceptBar,hasConcepts:false,headerFold,refreshHeaderFold,applyHeaderCollapsed,messages,transcript,exerciseDock,queue,input,setDisabled,submit,stop,compose,reportAction,permBtn,updateContextRing,updateTurnRail,syncTurnHighlight,restoreScroll,paneState,msgCache:new Map(),liveArticle:null,lastLiveAt:0,lastDockSig:null,lastRailSig:null,repositionFloat:()=>applyExerciseFloatBox(paneRef)};
   panes.set(s.id,paneRef);attachments();updateConversation(s.id,true);return root;
 }
 function rememberTask(task){if(!task?.id)return;const previous=tasks.get(task.id);if(!previous||task.revision>=previous.revision)tasks.set(task.id,task);}
@@ -1452,7 +1455,96 @@ function renderExerciseDock(pane,s,list,locked){
     if(restored){restored.focus({preventScroll:true});if(focusSel&&typeof restored.setSelectionRange==='function'){try{restored.setSelectionRange(focusSel.start,focusSel.end);}catch{}}}
   }
 }
+function reconcileChildren(parent,desired){
+  const want=new Set(desired);
+  for(const child of [...parent.childNodes])if(!want.has(child))child.remove();
+  let cursor=parent.firstChild;
+  for(const node of desired){
+    if(cursor===node){cursor=cursor.nextSibling;continue;}
+    parent.insertBefore(node,cursor);
+  }
+}
+function cancelLiveRender(id){
+  const pending=liveRenderTimers.get(id);
+  if(!pending)return;
+  clearTimeout(pending.timer);
+  if(pending.raf)cancelAnimationFrame(pending.raf);
+  liveRenderTimers.delete(id);
+}
+function traceCacheKey(trace){
+  if(!trace)return '';
+  const s=trace.searched?.length?trace.searched.map(x=>x.url).join(','):'';
+  const o=trace.opened?.length?trace.opened.map(x=>x.url).join(','):'';
+  return `${trace.runId??''}|${trace.durationMs??''}|${trace.thinking?.length??0}|${s}|${o}`;
+}
+function syncLiveArticle(pane,s,partial){
+  const runKey=String(partial.runId??'');
+  const liveFresh=pane.liveRunId!==partial.runId;
+  pane.liveRunId=partial.runId;
+  let host=pane.liveArticle;
+  if(!host||host.dataset.runKey!==runKey){
+    const stateBadge=badge(partial.done?'同步中':'生成中','accent');
+    const traceSlot=el('div',{class:'live-trace-slot',hidden:true});
+    const bodySlot=el('div',{class:'live-body-slot'});
+    const article=el('article',{class:`message assistant live${liveFresh?' msg-enter':''}`,...(partial.runId?{'data-run-id':partial.runId}:{})},
+      el('div',{class:'message-label'},roleText[s.role],stateBadge),traceSlot,bodySlot);
+    article.dataset.runKey=runKey;
+    host={article,stateBadge,traceSlot,bodySlot,dataset:article.dataset,lastText:null,lastTraceKey:null};
+    pane.liveArticle=host;
+  }
+  host.stateBadge.textContent=partial.done?'同步中':'生成中';
+  const liveTraceKey=`${partial.done?1:0}|${partial.thinkingEndedAt?1:0}|${partial.thinking?.length??0}|${partial.activeTool?.name??''}|${partial.searched?.length??0}|${partial.opened?.length??0}`;
+  if(host.lastTraceKey!==liveTraceKey){
+    host.lastTraceKey=liveTraceKey;
+    const liveTrace=messageTrace(partial.trace,partial);
+    host.traceSlot.hidden=!liveTrace;
+    host.traceSlot.replaceChildren(...(liveTrace?[liveTrace]:[]));
+  }
+  const hasTrace=!host.traceSlot.hidden;
+  const textKey=partial.text?`T:${partial.text}`:(hasTrace?'E':'W');
+  if(host.lastText!==textKey){
+    host.lastText=textKey;
+    const liveBody=partial.text?markdown(partial.text):(!hasTrace?el('div',{class:'thinking-row'},el('i',{class:'breathe-dot','aria-hidden':'true'}),el('span',{class:'shimmer-text'},'正在准备回复…')):null);
+    host.bodySlot.replaceChildren(...(liveBody?[liveBody]:[]));
+  }
+  return host.article;
+}
+function renderLiveOnly(id){
+  const pane=panes.get(id),s=sessions.get(id);if(!pane||!s)return;
+  const history=histories.get(id),stored=history?.messages??[],partial=partials.get(id);
+  if(!partial||stored.some(m=>m.runId===partial.runId&&m.role==='assistant')){updateConversation(id);return;}
+  const atEnd=pane.transcript.isConnected&&pane.transcript.clientHeight>0
+    ? (pane.transcript.scrollHeight-pane.transcript.scrollTop-pane.transcript.clientHeight<100)
+    : (pane.paneState?.wasAtEnd??true);
+  const liveArticle=syncLiveArticle(pane,s,partial);
+  if(!liveArticle.isConnected||liveArticle.parentNode!==pane.messages){
+    pane.messages.querySelector('.conversation-empty')?.remove();
+    const firstCard=pane.messages.querySelector('.result-card');
+    if(firstCard)pane.messages.insertBefore(liveArticle,firstCard);
+    else pane.messages.append(liveArticle);
+  }
+  pane.lastLiveAt=performance.now();
+  if(atEnd){
+    if(pane.paneState)pane.paneState.wasAtEnd=true;
+    requestAnimationFrame(()=>{if(pane.transcript.isConnected)pane.transcript.scrollTop=pane.transcript.scrollHeight;});
+  }
+}
+function scheduleLiveRender(id){
+  if(liveRenderTimers.has(id))return;
+  const pane=panes.get(id);
+  const elapsed=pane?performance.now()-(pane.lastLiveAt||0):32;
+  const wait=Math.max(0,32-elapsed);
+  const entry={timer:0,raf:0};
+  entry.timer=setTimeout(()=>{
+    entry.raf=requestAnimationFrame(()=>{
+      liveRenderTimers.delete(id);
+      renderLiveOnly(id);
+    });
+  },wait);
+  liveRenderTimers.set(id,entry);
+}
 function updateConversation(id,scrollToEnd=false){
+  cancelLiveRender(id);
   const pane=panes.get(id),s=sessions.get(id);if(!pane||!s)return;
   if(s.role==='side'){const caption=pane.root.querySelector('.chat-heading-text p');if(caption)caption.textContent=`${courses.get(s.courseId)?.title??'教学'} · 来源：${s.sourceDeleted?`${s.sourceDisplayName??'来源会话'} · 已删除`:name(sessions.get(s.sourceSessionId))}`;}
   const history=histories.get(id),stored=history?.messages??[],partial=partials.get(id);
@@ -1481,10 +1573,22 @@ function updateConversation(id,scrollToEnd=false){
   const turns=[];
   const prevCount=pane.seenCount;
   const lastInherited=stored.findLastIndex(msg=>msg.inheritedFrom);
+  const usedKeys=new Set();
   for(const [index,msg] of stored.entries()){
-    const fresh=typeof prevCount==='number'&&index>=prevCount;
-    const traceEl=msg.role==='assistant'&&msg.trace?messageTrace({...msg.trace,runId:msg.runId||msg.id}):null;
-    const article=el('article',{class:`message ${msg.role}${fresh?' msg-enter':''}`,...(msg.runId?{'data-run-id':msg.runId}:{})},el('div',{class:'message-label'},msg.role==='user'?'你':roleText[s.role],msg.incomplete?badge('未完成','warn'):null),traceEl,markdown(msg.text),messageCopyBar(msg.text,msg.role));
+    const key=msg.id?`id:${msg.id}`:`idx:${index}:${msg.role}`;
+    usedKeys.add(key);
+    const tKey=msg.role==='assistant'&&msg.trace?traceCacheKey({...msg.trace,runId:msg.runId||msg.id}):'';
+    const inc=Boolean(msg.incomplete);
+    const cached=pane.msgCache.get(key);
+    let article;
+    if(cached&&cached.text===msg.text&&cached.incomplete===inc&&cached.traceKey===tKey&&cached.runId===(msg.runId??'')){
+      article=cached.el;
+    }else{
+      const fresh=typeof prevCount==='number'&&index>=prevCount;
+      const traceEl=msg.role==='assistant'&&msg.trace?messageTrace({...msg.trace,runId:msg.runId||msg.id}):null;
+      article=el('article',{class:`message ${msg.role}${fresh?' msg-enter':''}`,...(msg.runId?{'data-run-id':msg.runId}:{})},el('div',{class:'message-label'},msg.role==='user'?'你':roleText[s.role],msg.incomplete?badge('未完成','warn'):null),traceEl,markdown(msg.text),messageCopyBar(msg.text,msg.role));
+      pane.msgCache.set(key,{text:msg.text,incomplete:inc,traceKey:tKey,runId:msg.runId??'',el:article});
+    }
     rendered.push(article);
     if(msg.role==='user'){
       turns.push({el:article,prompt:msg.text,reply:'',createdAt:msg.createdAt});
@@ -1493,21 +1597,30 @@ function updateConversation(id,scrollToEnd=false){
       if(lastTurn&&!lastTurn.reply){lastTurn.reply=msg.text;if(!lastTurn.createdAt&&msg.createdAt)lastTurn.createdAt=msg.createdAt;}
       else turns.push({el:article,prompt:roleText[s.role],reply:msg.text,createdAt:msg.createdAt});
     }
-    if(s.role==='side'&&index===lastInherited)rendered.push(el('div',{class:'side-origin-divider',role:'separator','aria-label':'从此处创建侧聊'},el('span',{},'从此处创建侧聊')));
+    if(s.role==='side'&&index===lastInherited){
+      pane.sideDivider??=el('div',{class:'side-origin-divider',role:'separator','aria-label':'从此处创建侧聊'},el('span',{},'从此处创建侧聊'));
+      rendered.push(pane.sideDivider);
+    }
   }
+  for(const key of pane.msgCache.keys())if(!usedKeys.has(key))pane.msgCache.delete(key);
   pane.seenCount=stored.length;
   if(partial&&!stored.some(m=>m.runId===partial.runId&&m.role==='assistant')){
-    const liveFresh=pane.liveRunId!==partial.runId;pane.liveRunId=partial.runId;
-    const liveTrace=messageTrace(partial.trace,partial);
-    const liveBody=partial.text?markdown(partial.text):(!liveTrace?el('div',{class:'thinking-row'},el('i',{class:'breathe-dot','aria-hidden':'true'}),el('span',{class:'shimmer-text'},'正在准备回复…')):null);
-    const liveArticle=el('article',{class:`message assistant live${liveFresh?' msg-enter':''}`,...(partial.runId?{'data-run-id':partial.runId}:{})},el('div',{class:'message-label'},roleText[s.role],badge(partial.done?'同步中':'生成中','accent')),liveTrace,liveBody);
-    rendered.push(liveArticle);
+    rendered.push(syncLiveArticle(pane,s,partial));
     const lastTurn=turns.at(-1);
     if(lastTurn&&!lastTurn.reply&&partial.text)lastTurn.reply=partial.text;
-  }else if(!partial){pane.liveRunId=null;}
+  }else{pane.liveRunId=null;pane.liveArticle=null;}
   if(!rendered.length)rendered.push(el('div',{class:'conversation-empty'},icon(s.role==='main'?'logo':s.role==='side'?'branch':'file',27),el('h3',{},s.role==='main'?'你想学些什么？':s.role==='side'?'开始侧聊':'开始这个节点'),el('p',{class:'muted'},s.role==='main'?'告诉主教学你想学什么、已有基础，以及希望达到的程度。':s.role==='side'?'从来源会话的上下文继续讨论。':'提出问题或发送练习答案；完成后由你明确提交。')));
-  pane.messages.replaceChildren(...rendered,...sessionCards(s));
-  renderExerciseDock(pane,s,sessionExercises,locked);
+  reconcileChildren(pane.messages,[...rendered,...sessionCards(s)]);
+  const dockSt=sessionExercises.length?dockStateFor(s.id,sessionExercises):null;
+  const activeEx=dockSt?(sessionExercises.find(x=>x.id===dockSt.activeId)??sessionExercises[0]):null;
+  const canLocateEx=Boolean(activeEx?.runId&&pane.messages.querySelector(`.message.assistant[data-run-id="${CSS.escape(activeEx.runId)}"]`));
+  const dockSig=sessionExercises.length
+    ? `${locked?1:0}|${exerciseFloat.floating?1:0}|${dockSt.activeId}|${dockSt.collapsed?1:0}|${canLocateEx?1:0}|${sessionExercises.map(e=>`${e.id}:${e.status}:${e.submission?.submittedAt??''}`).join(',')}`
+    : 'empty';
+  if(dockSig!==pane.lastDockSig){
+    pane.lastDockSig=dockSig;
+    renderExerciseDock(pane,s,sessionExercises,locked);
+  }
   pane.updateTurnRail?.(turns);
   if(atEnd||scrollToEnd){
     if(pane.paneState)pane.paneState.wasAtEnd=true;
@@ -2052,7 +2165,7 @@ function receive(event,replay=false){
   if(event.type==='run.completed'){const p=partials.get(id);if(p){p.done=true;p.activeTool=null;}}
   if(replay)return;
   if(event.type==='data.deleted'){removeLocal(event.courseId,id);refreshSoon();return;}
-  if(['message.delta','thinking.delta','tool.started','tool.completed'].includes(event.type)){updateConversation(id);return;}
+  if(['message.delta','thinking.delta','tool.started','tool.completed'].includes(event.type)){scheduleLiveRender(id);return;}
   if(event.type==='run.started'){updateConversation(id);void loadConversation(id).catch(()=>{});return;}
   if(id&&['run.started','run.completed','run.failed','message.completed','card.created','card.updated','session.compacted'].includes(event.type))void loadConversation(id).catch(()=>{});
   if(event.type.startsWith('session.')||event.type==='course.updated'||event.type==='report.updated'||event.type==='card.route-applied'||event.type==='progress.changed')refreshSoon();
@@ -2060,7 +2173,7 @@ function receive(event,replay=false){
 async function refreshVisible(){await Promise.allSettled([...new Set([activeSession()?.id,sideSession()?.id].filter(Boolean))].map(loadConversation));}
 async function connect(token){
   controller?.abort();setToken(token);const state=await query({type:'backend.state',after:0});const saved=read(key,null);
-  if(instance!==state.instanceId){paneCleanups.main?.();paneCleanups.side?.();paneCleanups.main=paneCleanups.side=null;ui=saved?.instance===state.instanceId?{...empty(),...saved.ui}:empty();normalizeSideTabs();instance=state.instanceId;sequence=0;tasks.clear();partials.clear();histories.clear();exerciseDrafts.clear();exerciseDockState.clear();for(const p of panes.values())p.headerFold?.dispose?.();panes.clear();renderedIds.main=null;renderedIds.side=null;}
+  if(instance!==state.instanceId){paneCleanups.main?.();paneCleanups.side?.();paneCleanups.main=paneCleanups.side=null;for(const id of [...liveRenderTimers.keys()])cancelLiveRender(id);ui=saved?.instance===state.instanceId?{...empty(),...saved.ui}:empty();normalizeSideTabs();instance=state.instanceId;sequence=0;tasks.clear();partials.clear();histories.clear();exerciseDrafts.clear();exerciseDockState.clear();for(const p of panes.values())p.headerFold?.dispose?.();panes.clear();renderedIds.main=null;renderedIds.side=null;}
   for(const task of state.tasks)rememberTask(task);for(const event of state.events)receive(event,true);sequence=state.sequence;
   setConnection(true);sessionStorage.setItem('teacher-local-token',token);settings=await query({type:'settings.get'});applyTheme(settings.theme,settings.themeStyle);syncPermissionButtons();
   await refreshCatalog();renderAll(true);await refreshVisible();app.setAttribute('aria-busy','false');save();

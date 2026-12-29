@@ -61,6 +61,16 @@ function validateSubmittedConcepts(route: RouteView, node: NodeDefinition, paylo
   }
 }
 
+function normalizeEvidenceWhitespace(text: string): string {
+  return text.replace(/\r\n?/g, '\n').replace(/\\\s+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function matchesOriginalQuote(originalText: string, quote: string): boolean {
+  if (originalText.includes(quote)) return true;
+  const normQuote = normalizeEvidenceWhitespace(quote);
+  return normQuote.length > 0 && normalizeEvidenceWhitespace(originalText).includes(normQuote);
+}
+
 export class ReportCoordinator implements LearningCoordinator {
   private readonly store: LearningStore;
   private readonly readOriginal: (sessionId: string, entryId: string) => Promise<OriginalMessage | undefined>;
@@ -114,7 +124,7 @@ export class ReportCoordinator implements LearningCoordinator {
     for (const { path, ref } of reportEvidence(payload)) {
       if (!originals.has(ref.entryId)) originals.set(ref.entryId, await this.readOriginal(teacherId, ref.entryId));
       const original = originals.get(ref.entryId);
-      if (original?.role === 'user' && original.text !== FINISH_PROMPT && original.text.includes(ref.quote)) {
+      if (original?.role === 'user' && original.text !== FINISH_PROMPT && matchesOriginalQuote(original.text, ref.quote)) {
         messages.set(ref.entryId, original);
         continue;
       }

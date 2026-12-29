@@ -7,14 +7,31 @@ function safeHttpUrl(raw){
   try{const u=new URL(raw.trim());return u.protocol==='http:'||u.protocol==='https:'?u.href:null;}catch{return null;}
 }
 
+const MATH_CACHE_LIMIT=500;
+const mathNodeCache=new Map();
+let mathTemplate=null;
+function cachedMathNode(raw,display){
+  const key=`${display?'D':'I'}:${raw}`;
+  const hit=mathNodeCache.get(key);
+  if(hit)return hit.cloneNode(true);
+  const html=katex.renderToString(raw,{displayMode:display,output:'html',trust:false,throwOnError:false,strict:'ignore',maxSize:20,maxExpand:300});
+  mathTemplate??=document.createElement('template');
+  mathTemplate.innerHTML=html;
+  const node=mathTemplate.content.firstElementChild;
+  if(!node)return null;
+  if(mathNodeCache.size>=MATH_CACHE_LIMIT){
+    const oldest=mathNodeCache.keys().next().value;
+    if(oldest!==undefined)mathNodeCache.delete(oldest);
+  }
+  mathNodeCache.set(key,node);
+  return node.cloneNode(true);
+}
 function math(source,display=false){
   const raw=(source??'').trim();
   const container=el(display?'div':'span',{class:display?'display-math':'inline-math',title:'双击复制 LaTeX 源码',ondblclick:()=>{if(!raw)return;void navigator.clipboard.writeText(raw).then(()=>notice('已复制 LaTeX 源码')).catch(()=>{});}});
   try{
-    const html=katex.renderToString(raw,{displayMode:display,output:'html',trust:false,throwOnError:false,strict:'ignore',maxSize:20,maxExpand:300});
-    const parsed=new DOMParser().parseFromString(html,'text/html');
-    const node=parsed.body.firstElementChild;
-    if(node)container.append(document.importNode(node,true));
+    const node=cachedMathNode(raw,display);
+    if(node)container.append(node);
     else container.textContent=raw;
   }catch{container.textContent=raw;}
   return container;
