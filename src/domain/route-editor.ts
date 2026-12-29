@@ -10,7 +10,7 @@ export const CanvasSchema = Type.Object({
   title: short, goal: short, depth: short,
   concepts: Type.Optional(Type.Array(ConceptDefinitionSchema)),
   conceptRelations: Type.Optional(Type.Array(ConceptRelationSchema)),
-  nodes: Type.Array(Type.Object({ id: Type.String({ minLength: 1, maxLength: 200 }), title: short, goal: short,
+  nodes: Type.Array(Type.Object({ id: Type.String({ minLength: 1, maxLength: 200 }), key: Type.Optional(Type.String()), title: short, goal: short,
     conceptIds: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 200 }), { minItems: 1, maxItems: 5, uniqueItems: true })),
     criteria: Type.Array(short, { maxItems: 10 }), referenceQuotes: Type.Optional(Type.Array(short, { maxItems: 3 })) }, { additionalProperties: false }), { maxItems: 30 }),
   edges: Type.Array(Type.Object({ from: Type.String(), to: Type.String() }, { additionalProperties: false }), { maxItems: 60 }),

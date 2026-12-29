@@ -4,6 +4,8 @@ import type { SqliteLearningStore } from '../adapters/sqlite-learning-store.ts';
 import { ApplicationError } from './errors.ts';
 
 export interface Task { id:string; sessionId:string; courseId:string; revision:number; submittedAt?:string; command:Record<string,unknown>; model?:ModelSelection; status:'queued'|'running'|'paused'|'succeeded'|'failed'|'stopped'|'interrupted'|'cancelled'; result?:unknown }
+const isDetourTask = (task: Task) => task.command.type === 'route.detour-patch';
+
 export class RunScheduler {
   private limit=2;
   private readonly running=new Map<string,Task>();
@@ -46,9 +48,18 @@ export class RunScheduler {
   async block(ids:string[]):Promise<void>{for(const id of ids)this.blocked.add(id);await Promise.all(ids.map(id=>this.stop(id)));for(const t of this.list().filter(t=>ids.includes(t.sessionId)&&['paused','queued'].includes(t.status))){t.status='cancelled';this.save(t);}}
   private pump():void {
     if(this.disposed)return;
+    // Keep one background planner slot so route repair never consumes a chat slot.
+    let detourRunning = [...this.running.values()].some(isDetourTask);
+    let foregroundRunning = this.running.size - Number(detourRunning);
     for(const t of this.list()) {
-      if(this.running.size>=this.limit)break;
       if(t.status!=='queued'||this.paused.has(t.sessionId)||this.running.has(t.sessionId)||this.blocked.has(t.sessionId))continue;
+      if (isDetourTask(t)) {
+        if (detourRunning) continue;
+        detourRunning = true;
+      } else {
+        if (foregroundRunning >= this.limit) continue;
+        foregroundRunning++;
+      }
       const controller = new AbortController();
       this.controllers.set(t.sessionId, controller);
       t.status='running';t.revision++;this.running.set(t.sessionId,t);this.save(t);
@@ -64,10 +75,10 @@ export class RunScheduler {
       if(current?.status==='stopped')return;
       task.result=result;
       task.status=(result && typeof result==='object' && 'ok' in result && !result.ok)?'failed':'succeeded';
-      if(task.status==='failed')this.pause(task.sessionId);
+      if(task.status==='failed' && !isDetourTask(task))this.pause(task.sessionId);
       task.revision++;this.save(task);
     } catch (error) {
-      if(!this.blocked.has(task.sessionId)&&this.store.object<Task>('task',task.id)?.status!=='stopped'){task.status='failed';task.result=error instanceof ApplicationError ? {ok:false,error:{code:error.code,message:error.message}} : {error:'运行失败，请核对已生效业务结果后手动重试。'};task.revision++;this.pause(task.sessionId);this.save(task);}
+      if(!this.blocked.has(task.sessionId)&&this.store.object<Task>('task',task.id)?.status!=='stopped'){task.status='failed';task.result=error instanceof ApplicationError ? {ok:false,error:{code:error.code,message:error.message}} : {error:'运行失败，请核对已生效业务结果后手动重试。'};task.revision++;if(!isDetourTask(task))this.pause(task.sessionId);this.save(task);}
     } finally {this.controllers.delete(task.sessionId);this.running.delete(task.sessionId);this.executions.delete(task.sessionId);queueMicrotask(()=>this.pump());}
   }
   private pause(id:string):void {this.paused.add(id);for(const t of this.list().filter(t=>t.sessionId===id&&t.status==='queued')){t.status='paused';t.revision++;this.save(t);}}

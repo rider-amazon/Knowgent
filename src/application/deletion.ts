@@ -43,7 +43,9 @@ export async function deleteHistory(backend:TeachingBackend,c:{type:'teaching.de
   if(c.type==='session.delete')store.put('report-evidence',key,courseId,[...originals.values()]);
   store.put('deleting',key,courseId,{courseId,sessionIds:records.map(r=>r.view.id),status:'deleting'});core.retire(records.map(r=>r.view.id));
   try{
-    await scheduler.block(records.map(r=>r.view.id));await core.forget(records.map(r=>r.view.id));
+    const sessionIds = records.map(record => record.view.id);
+    await scheduler.block(c.type === 'teaching.delete' ? [...sessionIds, '$detour:' + courseId] : sessionIds);
+    await core.forget(sessionIds);
     for(const p of files)await unlink(p);
     store.transaction(()=>{if(c.type==='teaching.delete')store.deleteCourse(courseId);else if(c.type==='session.delete'&&records[0].view.role!=='side'){store.put('report-evidence',key,courseId,[...originals.values()]);store.deleteConversation(key);}else store.deleteSide(c.sessionId);store.remove('deleting',key);store.put('deleted',key,'',{deleted:true});for(const r of records)store.put('deleted',r.view.id,'',{deleted:true});});
     if(c.type==='session.delete'){const view=records[0].view;core.sourceRemoved(key,view.customName??`${view.displayName??view.nodeTitle??'会话'}${view.displayNumber?`(${view.displayNumber})`:''}`);}

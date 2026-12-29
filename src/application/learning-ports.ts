@@ -47,6 +47,7 @@ export interface WebTools {
 export interface RuntimeBindings {
   readLearningProcess?(nodeId:string):unknown;
   suggestFinish?():unknown;
+  suggestDetour?(input: unknown): unknown;
   presentExercise?(input: unknown, runId?: string): unknown;
   plan?(input: unknown): Promise<unknown>;
   propose?(input: unknown): Promise<unknown>;

@@ -55,7 +55,7 @@ export class RouteRevisions {
     const e=this.get(courseId,'proposal'); if(!e || e.revision!==revision) throw new ApplicationError('CONFLICT','提案已变更。');
     e.status='rejected';e.revision++;this.store.put('editor',`${courseId}:proposal`,courseId,e);return e;
   }
-  apply(courseId:string, baseVersion:number, value:unknown, choices:Record<string,'keep'|'revalidate'>, proposalRevision?:number):RouteView {
+  apply(courseId:string, baseVersion:number, value:unknown, choices:Record<string,'keep'|'revalidate'>, proposalRevision?:number, options?:{detourStartNodeId?:string}):RouteView {
     return this.store.transaction(()=>{
       const old=this.store.route(courseId), course=this.store.course(courseId);
       if(!course) throw new ApplicationError('NOT_FOUND','教学不存在。');
@@ -72,6 +72,8 @@ export class RouteRevisions {
       const oldIndex=oldCurrent ? old!.nodes.findIndex(n=>n.id===oldCurrent) : old?.nodes.length ?? 0;
       const current=old?.status==='frozen' ? nodes.find(n=>n.id===oldCurrent)?.id ?? old.nodes.slice(oldIndex+1).find(n=>nodes.some(x=>x.id===n.id))?.id : nodes[0].id;
       const currentIndex=current ? nodes.findIndex(n=>n.id===current) : nodes.length;
+      const detourIndex=options?.detourStartNodeId ? nodes.findIndex(n=>n.id===options.detourStartNodeId) : -1;
+      const effectiveCurrentIndex=detourIndex>=0 && detourIndex<currentIndex ? detourIndex : currentIndex;
       const affected=nodes.filter(n=>{
         const before=old?.nodes.find(x=>x.id===n.id), state=states.find(s=>s.nodeId===n.id);
         return before && state && state.status!=='未开始' && (before.goal!==n.goal || JSON.stringify(before.criteria)!==JSON.stringify(n.criteria));
@@ -83,7 +85,7 @@ export class RouteRevisions {
         const revalidate=affected.some(x=>x.id===n.id) && choices[n.id]==='revalidate';
         const after: NodeStateView = {
           nodeId: n.id,
-          status: i<currentIndex && !passed(before) ? '已跳过' : before?.status ?? '未开始',
+          status: i<effectiveCurrentIndex && !passed(before) ? '已跳过' : before?.status ?? '未开始',
           ...(revalidate || before?.needsRevalidation ? { needsRevalidation: true } : {}),
           revision: (before?.revision ?? -1) + 1,
         };

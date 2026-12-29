@@ -1,3 +1,4 @@
+import { validateSuggestDetour, type DetourProposalRecord } from '../domain/detour.ts';
 import { projectKnownSet } from '../domain/concepts.ts';
 import { formatExerciseUserMessage, validateExerciseSpec, validateExerciseSubmission, type ExerciseRecord } from '../domain/exercises.ts';
 import { randomUUID, createHash } from 'node:crypto';
@@ -14,6 +15,7 @@ import { TeachingApplication } from './application.ts';
 import { SqliteLearningStore } from '../adapters/sqlite-learning-store.ts';
 import { PiLearningRuntime } from '../adapters/pi-learning-runtime.ts';
 import { PiCoursePlanner } from '../adapters/pi-course-planner.ts';
+import { PiDetourPlanner } from '../adapters/pi-detour-planner.ts';
 import { ReportCoordinator } from './report-coordinator.ts';
 import { CoursePlanning } from './course-planning.ts';
 import { RouteRevisions } from './route-revisions.ts';
@@ -51,14 +53,18 @@ export class TeachingBackend {
     this.core=new TeachingApplication(this.store,this.runtime,{persistence:this.store,planning:this.planning,learning:new ReportCoordinator(this.store,async(id,entry)=>this.store.object<Array<OriginalMessage & {entryId:string}>>('report-evidence',id)?.find(e=>e.entryId===entry)??await this.runtime.readOriginal(id,entry, true)),bindings:id=>this.bindings(id)});
     this.core.subscribe(e=>this.publish(e.type,e));
     this.scheduler=new RunScheduler(this.store,(task, signal)=>this.run(task, signal),async (id, task)=>{
-      await this.core.stop(id);
+      if (!id.startsWith('$detour:')) await this.core.stop(id);
       if (task?.command.type === 'session.finish') await this.queuePendingReview(task);
     },t=>{
       if(t.sessionId==='$connection-test'&&t.status!=='queued'&&t.status!=='running'&&typeof t.command.requestId==='string')this.connectionTestKeys.delete(t.command.requestId);
+      if (t.command.type === 'route.detour-patch' && ['cancelled', 'stopped', 'interrupted'].includes(t.status)) {
+        this.failDetour(String(t.command.detourId), t.status === 'interrupted' ? '偏航规划已中断。' : '偏航规划已取消。');
+      }
       this.publish('task.changed',{task:t});
     });
     this.scheduler.setLimit(this.settings.get().concurrency);
     for(const course of this.store.courses())if(this.store.object('deleting',course.id))this.core.retire(this.store.sessions().filter(s=>s.view.courseId===course.id).map(s=>s.view.id));
+    this.queuePendingDetours();
     this.reviewRecovery = this.recoverPendingReviews();
   }
   private publish(type:string,data:object):void {const event:BackendEvent={...data,type,sequence:++this.sequence,instanceId:this.instanceId};this.events.push(event);if(this.events.length>10000)this.events.shift();for(const l of this.listeners)try{l(structuredClone(event));}catch{/* display failure isolated */}}
@@ -97,6 +103,7 @@ export class TeachingBackend {
         this.publish('exercise.created', { sessionId: id, courseId: record.courseId, exercise: record });
         return record;
       },
+      suggestDetour: input => this.suggestDetour(id, input),
       suggestFinish:()=>{const s=this.session(id);if(s.view.role!=='teacher')throw new ApplicationError('FORBIDDEN','仅teacher可建议收尾。');return this.card('teaching.finish-suggested',{sessionId:id,courseId:s.view.courseId});},
       readMainContext:()=>{const s=this.session(id);if(s.view.role!=='main')throw new ApplicationError('FORBIDDEN','仅main可读整体规划。');const c=this.course(s.view.courseId),r=this.store.route(c.id),states=this.store.states(c.id);return {goal:c.goal,depth:c.depth,route:r,planning:this.store.planning(c.id),proposal:this.revisions.get(c.id,'proposal'),notifications:this.store.objects<{courseId:string}>('notification').filter(n=>n.courseId===c.id),nodes:(r?.nodes??[]).map(n=>({title:n.title,...nodeStatusOf(states.find(s=>s.nodeId===n.id))}))};},
       plan:async input=>{const s=this.session(id);if(s.view.role!=='main')throw new ApplicationError('FORBIDDEN','仅main可更新需求。');if(!Check(Type.Partial(LearningRequestSchema),input))throw new ApplicationError('INVALID_INPUT','需求格式无效。');const p=this.planning.get(s.view.courseId);if(planningRevision!==undefined&&p.revision!==planningRevision)throw new ApplicationError('CONFLICT','需求在模型运行期间已更新。');const result=this.planning.clarify(p.courseId,p.revision,input);planningRevision=result.revision;return result;},
@@ -108,6 +115,176 @@ export class TeachingBackend {
   }
 
   private card(type:string,data:{sessionId:string;courseId:string;[key:string]:unknown}){const card={id:randomUUID(),type,...data};this.store.put('card',card.id,data.courseId,card);this.publish('card.created',{card,...data});return card;}
+
+  private detours(courseId: string, sessionId?: string): DetourProposalRecord[] {
+    return this.store.objects<DetourProposalRecord>('detour')
+      .filter(record => record.courseId === courseId && (!sessionId || record.teacherSessionId === sessionId))
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  private detour(courseId: string, id: string): DetourProposalRecord {
+    const record = this.store.object<DetourProposalRecord>('detour', id);
+    if (!record || record.courseId !== courseId) throw new ApplicationError('NOT_FOUND', '偏航建议不存在。');
+    return record;
+  }
+
+  private detourRoute(courseId: string, version: number) {
+    const course = this.course(courseId);
+    const route = this.store.route(courseId);
+    if (route?.status !== 'frozen' || route.version !== version) {
+      throw new ApplicationError('CONFLICT', '偏航建议所依据的正式路线已变更。');
+    }
+    return { ...route, title: route.title ?? course.title, goal: route.goal ?? course.goal, depth: route.depth ?? course.depth };
+  }
+
+  private suggestDetour(sessionId: string, input: unknown): DetourProposalRecord {
+    const { view } = this.session(sessionId);
+    if (view.role !== 'teacher') throw new ApplicationError('FORBIDDEN', '仅教师会话可建议偏航修路。');
+    const { courseId, routeVersion, nodeId } = view;
+    const route = this.detourRoute(courseId, routeVersion);
+    if (!nodeId || !route.nodes.some(node => node.id === nodeId)) throw new ApplicationError('NOT_FOUND', '偏航目标节点不存在。');
+    const diagnosis = validateSuggestDetour(input);
+    const existing = this.detours(courseId, sessionId).find(record => record.baseRouteVersion === routeVersion
+      && (record.status === 'preparing' || record.status === 'ready'));
+    if (existing) return existing;
+    const now = new Date().toISOString();
+    const record: DetourProposalRecord = {
+      id: randomUUID(), courseId, teacherSessionId: sessionId, nodeId, baseRouteVersion: routeVersion,
+      diagnosis, status: 'preparing', createdAt: now, updatedAt: now,
+    };
+    this.store.put('detour', record.id, courseId, record);
+    this.publishDetour(record);
+    this.card('route.detour', { sessionId, courseId, detourId: record.id, status: 'preparing', studentSummary: diagnosis.studentSummary });
+    return record;
+  }
+
+  private publishDetour(record: DetourProposalRecord): void {
+    const { courseId, teacherSessionId: sessionId, id: detourId, status } = record;
+    this.publish('detour.updated', { courseId, sessionId, detourId, detour: record });
+    const card = this.store.objects<{ id: string; type: string; detourId?: string }>('card')
+      .find(card => card.type === 'route.detour' && card.detourId === detourId);
+    if (card) {
+      const updated = { ...card, status, studentSummary: record.summaryForStudent ?? record.diagnosis.studentSummary };
+      this.store.put('card', card.id, courseId, updated);
+      this.publish('card.updated', { courseId, sessionId, detourId, status, card: updated });
+    } else if (status === 'ready' && !this.store.isSessionBlocked(sessionId, courseId)) {
+      this.card('route.detour', { courseId, sessionId, detourId, status, studentSummary: record.summaryForStudent });
+    }
+  }
+
+  private queuePendingDetours(task?: Task): void {
+    if (this.closed) return;
+    // Startup also recovers signals persisted just before the Teacher's task ended.
+    const records = task ? this.detours(task.courseId, task.sessionId) : this.store.objects<DetourProposalRecord>('detour');
+    const pending = records.filter(record => record.status === 'preparing' && !this.store.object('deleting', record.courseId));
+    if (!pending.length) return;
+    const scheduled = new Set(this.scheduler.list().filter(item => item.command.type === 'route.detour-patch').map(item => item.command.detourId));
+    for (const { courseId, id } of pending) {
+      if (scheduled.has(id)) continue;
+      this.scheduler.enqueue('$detour:' + courseId, courseId,
+        { type: 'route.detour-patch', courseId, detourId: id }, task ? task.model : this.settings.get().model);
+    }
+  }
+
+  private failDetour(id: string, error: string): void {
+    const record = this.store.object<DetourProposalRecord>('detour', id);
+    if (record?.status !== 'preparing') return;
+    const failed: DetourProposalRecord = { ...record, status: 'failed', error, updatedAt: new Date().toISOString() };
+    this.store.put('detour', id, failed.courseId, failed);
+    this.publishDetour(failed);
+  }
+
+  private async runDetour(task: Task, signal: AbortSignal) {
+    const { courseId } = task, id = String(task.command.detourId);
+    try {
+      const record = this.detour(courseId, id);
+      if (record.status !== 'preparing') return { ok: true, data: { detour: record } };
+      const route = this.detourRoute(courseId, record.baseRouteVersion);
+      const materials = this.store.planning(courseId)?.input.materials ?? '';
+      const result = await new PiDetourPlanner(join(this.root, 'pi'), task.model)
+        .generate(route, record.nodeId, record.diagnosis, materials, signal);
+      signal.throwIfAborted();
+      const current = this.detour(courseId, id);
+      if (current.status !== 'preparing') return { ok: true, data: { detour: current } };
+      const ready = this.store.transaction(() => {
+        this.detourRoute(courseId, record.baseRouteVersion);
+        const revision = this.revisions.get(courseId, 'proposal')?.revision ?? 0;
+        const proposal = this.revisions.propose(courseId, 'proposal', revision, result.canvas);
+        const updated: DetourProposalRecord = {
+          ...current, status: 'ready', proposalRevision: proposal.revision, updatedAt: new Date().toISOString(),
+          detourStartNodeId: result.detourStartNodeId, summaryForStudent: result.summaryForStudent,
+          addedNodes: result.addedNodes, splitCurrentNode: result.splitCurrentNode,
+        };
+        this.store.put('detour', id, courseId, updated);
+        return updated;
+      });
+      this.publishDetour(ready);
+      return { ok: true, data: { detour: ready } };
+    } catch (error) {
+      const failure = error instanceof ApplicationError ? error
+        : new ApplicationError('RUNTIME_ERROR', error instanceof Error ? error.message : '偏航规划失败。');
+      if (!signal.aborted) this.failDetour(id, failure.message);
+      return { ok: false, error: { code: failure.code, message: failure.message } };
+    }
+  }
+
+  private applyDetour(courseId: string, id: string) {
+    const { route, detour, nextNodeId } = this.store.transaction(() => {
+      const record = this.detour(courseId, id);
+      if (record.status !== 'ready' || record.proposalRevision === undefined) {
+        throw new ApplicationError('CONFLICT', '偏航草案尚不可应用。');
+      }
+      this.detourRoute(courseId, record.baseRouteVersion);
+      // RouteRevisions consumes this choice only if the target node needs one.
+      const choices = { [record.nodeId]: 'keep' as const };
+      const route = this.revisions.apply(courseId, record.baseRouteVersion, undefined, choices, record.proposalRevision,
+        { detourStartNodeId: record.detourStartNodeId });
+      const detour: DetourProposalRecord = { ...record, status: 'applied', updatedAt: new Date().toISOString() };
+      this.store.put('detour', id, courseId, detour);
+      return { route, detour, nextNodeId: record.detourStartNodeId ?? record.nodeId };
+    });
+    this.publishDetour(detour);
+    this.publish('card.route-applied', { courseId, route });
+    return { route, detour, nextNodeId };
+  }
+
+  private dismissDetour(courseId: string, id: string) {
+    const detour = this.store.transaction(() => {
+      const record = this.detour(courseId, id);
+      if (!['preparing', 'ready', 'failed'].includes(record.status)) {
+        throw new ApplicationError('CONFLICT', '该偏航建议已处理。');
+      }
+      const proposal = this.revisions.get(courseId, 'proposal');
+      if (proposal?.status === 'editing' && proposal.revision === record.proposalRevision) {
+        this.revisions.reject(courseId, proposal.revision);
+      }
+      const updated: DetourProposalRecord = { ...record, status: 'dismissed', updatedAt: new Date().toISOString() };
+      this.store.put('detour', id, courseId, updated);
+      return updated;
+    });
+    this.publishDetour(detour);
+    return { detour };
+  }
+
+  private retryDetour(task: Task, requestId: string | undefined): Task {
+    const record = this.detour(task.courseId, String(task.command.detourId));
+    this.detourRoute(task.courseId, record.baseRouteVersion);
+    const tasks = this.scheduler.list();
+    if ((record.status !== 'failed' && record.status !== 'preparing')
+      || tasks.some(item => item.command.type === 'route.detour-patch' && item.command.detourId === record.id
+        && ['queued', 'running', 'paused'].includes(item.status))
+      || this.detours(record.courseId, record.teacherSessionId).some(item => item.id !== record.id
+        && item.baseRouteVersion === record.baseRouteVersion && ['preparing', 'ready'].includes(item.status))) {
+      throw new ApplicationError('CONFLICT', '该偏航任务已有处理结果或正在准备。');
+    }
+    const updated: DetourProposalRecord = { ...record, status: 'preparing', error: undefined, updatedAt: new Date().toISOString() };
+    const retry = this.scheduler.enqueue(task.sessionId, task.courseId, { ...task.command, requestId }, this.settings.get().model);
+    this.store.put('detour', record.id, record.courseId, updated);
+    this.publishDetour(updated);
+    this.scheduler.resume(task.sessionId);
+    return retry;
+  }
+
   private async recoverPendingReviews(): Promise<void> {
     const tasks = this.scheduler.list();
     const scheduledReports = new Set(tasks.filter(task => task.command.type === 'report.review').map(task => task.command.reportId));
@@ -157,6 +334,7 @@ export class TeachingBackend {
       }
       catch(error){return {ok:false,error:{message:error instanceof ApplicationError?error.message:'连接测试失败，请检查密钥、模型权限或网络。'}};}
     }
+    if (task.command.type === 'route.detour-patch') return this.runDetour(task, signal);
     if(task.command.type==='route.generate'){this.session(task.sessionId);const route=await this.planning.generate(task.courseId,Number(task.command.expectedRevision),new PiCoursePlanner(join(this.root,'pi'),task.model),signal);signal.throwIfAborted();this.card('route',{sessionId:task.sessionId,courseId:task.courseId,target:'legacy-draft',revision:route.revision,title:route.title,nodeCount:route.nodes.length});return {ok:true,data:{route}};}
     this.session(task.sessionId);
     if(task.command.type==='report.review'){const report=this.store.reports(task.courseId).find(r=>r.id===task.command.reportId);if(report&&report.status!=='pending')return {ok:true,data:{kind:'report',report}};}
@@ -166,6 +344,7 @@ export class TeachingBackend {
       return await this.core.execute(task.command);
     } finally {
       if (task.command.type === 'session.finish') await this.queuePendingReview(task);
+      if (task.command.type === 'message.send') this.queuePendingDetours(task);
     }
   }
   async execute(input:unknown):Promise<unknown> {
@@ -188,7 +367,11 @@ export class TeachingBackend {
   }
   private async handle(c:import('typebox').Static<typeof BackendCommandSchema>):Promise<unknown> {
     if('courseId'in c&&c.type!=='teaching.delete')this.course(c.courseId);
-    if('sessionId'in c&&c.type!=='side.delete'&&c.type!=='session.delete')this.session(c.sessionId);
+    if ('sessionId' in c && c.type !== 'side.delete' && c.type !== 'session.delete') {
+      if ((c.type === 'queue.resume' || c.type === 'run.stop') && c.sessionId.startsWith('$detour:')) {
+        this.course(c.sessionId.slice('$detour:'.length));
+      } else this.session(c.sessionId);
+    }
     switch(c.type){
       case 'route.generate':{let main=this.store.sessions().find(s=>s.view.courseId===c.courseId&&s.view.role==='main'&&s.view.status!=='closed'&&!this.store.isSessionBlocked(s.view.id,s.view.courseId));if(!main){const result=this.unwrap(await this.core.execute({type:'session.open-main',courseId:c.courseId}));if(result.kind==='session')main=this.session(result.session.id);}if(!main)throw new ApplicationError('NOT_FOUND','请先打开main。');return this.scheduler.enqueue(main.view.id,c.courseId,c,this.settings.get().model);}
       case 'teaching.create':{const workspace=await this.resolveWorkspaceDirectory(c.workspace,c.createDirectory===true,c.createDirectory===true);const id=`teaching-${createHash('sha256').update(c.requestId!).digest('hex').slice(0,32)}`;if(this.store.object('deleted',id))throw new ApplicationError('NOT_FOUND','原教学已删除；重新创建请使用新操作标识。');const existing=this.store.course(id);if(existing){if(existing.title!==c.title||existing.workspace!==workspace)throw new ApplicationError('CONFLICT','创建标识已用于其他教学。');const main=this.store.sessions().find(s=>s.view.courseId===id&&s.view.role==='main'&&!this.store.isSessionBlocked(s.view.id,s.view.courseId));if(main)return {kind:'session',session:main.view};}else this.store.transaction(()=>{this.store.saveCourse({id,title:c.title,workspace,goal:'',depth:'',fixture:!this.settings.get().model});this.store.savePlanning({courseId:id,revision:1,input:{goal:''},status:'needs_clarification',questions:[{field:'basis',question:'请在main中说明目标、基础和希望达到的深度。'}]});});return this.unwrap(await this.core.execute({type:'session.open-main',courseId:id}));}
@@ -199,6 +382,8 @@ export class TeachingBackend {
       case 'proposal.confirm':{const route=this.revisions.apply(c.courseId,c.expectedVersion,undefined,c.choices,c.expectedRevision);this.publish('card.route-applied',{courseId:c.courseId,route});return route;}
       case 'route.confirm':{const e=this.revisions.get(c.courseId,'draft');if(e){if(e.revision!==c.expectedRevision||e.status!=='editing')throw new ApplicationError('CONFLICT','草案已变更或已经应用。');const route=this.revisions.apply(c.courseId,e.baseVersion,e.history[e.cursor],{});this.publish('card.route-applied',{courseId:c.courseId,route});return route;}const draft=this.store.route(c.courseId);if(!draft||draft.revision!==c.expectedRevision)throw new ApplicationError('CONFLICT','草案已变更。');if(draft.status==='frozen')return {kind:'route',route:draft};return this.revisions.apply(c.courseId,draft.version,this.revisions.canvas(c.courseId),{});}
       case 'proposal.reject':return this.revisions.reject(c.courseId,c.expectedRevision);
+      case 'detour.apply':return this.applyDetour(c.courseId, c.detourId);
+      case 'detour.dismiss':return this.dismissDetour(c.courseId, c.detourId);
       case 'layout.save':{const before=this.store.object<{revision:number}>('layout',c.courseId);if((before?.revision??0)!==c.expectedRevision)throw new ApplicationError('CONFLICT','布局已更新。');const value={revision:c.expectedRevision+1,value:c.value};this.store.put('layout',c.courseId,c.courseId,value);return value;}
       case 'message.send':case 'session.finish':case 'report.review':return this.scheduler.enqueue(c.sessionId,this.session(c.sessionId).view.courseId,c,this.settings.get().model);
       case 'exercise.submit': {
@@ -230,7 +415,7 @@ export class TeachingBackend {
       case 'queue.cancel':return this.scheduler.edit(c.taskId,c.expectedRevision,undefined,true);
       case 'queue.resume':this.scheduler.resume(c.sessionId);return {resumed:true};
       case 'run.stop':await this.scheduler.stop(c.sessionId);return {stopped:true};
-      case 'task.retry':{const t=this.scheduler.list().find(t=>t.id===c.taskId);if(!t||!['failed','interrupted','stopped'].includes(t.status))throw new ApplicationError('CONFLICT','仅失败或已停止任务可手动重试。');if(t.command.usesDraftKey)throw new ApplicationError('INVALID_INPUT','请重新输入 API Key 后发起测试。');if(t.command.type!=='settings.test')this.session(t.sessionId);const next=this.scheduler.enqueue(t.sessionId,t.courseId,{...t.command,requestId:c.requestId},this.settings.get().model);return next;}
+      case 'task.retry':{const t=this.scheduler.list().find(t=>t.id===c.taskId);if(!t||!['failed','interrupted','stopped'].includes(t.status))throw new ApplicationError('CONFLICT','仅失败或已停止任务可手动重试。');if(t.command.usesDraftKey)throw new ApplicationError('INVALID_INPUT','请重新输入 API Key 后发起测试。');if(t.command.type==='route.detour-patch')return this.retryDetour(t,c.requestId);if(t.command.type!=='settings.test')this.session(t.sessionId);const next=this.scheduler.enqueue(t.sessionId,t.courseId,{...t.command,requestId:c.requestId},this.settings.get().model);return next;}
       case 'file.authorize':return this.files.authorize(c.sessionId,c.path,c.confirmExternal??false);
       case 'file.revoke':this.files.revoke(c.sessionId,c.path);return {revoked:true};
       case 'settings.update':{const value=await this.settings.update(c.expectedRevision,c.patch,c.apiKey,c.apiKeyProvider,c.searchApiKey,c.searchApiKeyProvider);this.scheduler.setLimit(value.concurrency);this.runtime.defaultSelection(value.model);return this.settings.view();}
@@ -299,7 +484,11 @@ export class TeachingBackend {
     if(this.closed)return {ok:false,error:{code:'DISPOSED',message:'后端已关闭。'}};
     if(!Check(BackendQuerySchema,input))return {ok:false,error:{code:'INVALID_INPUT',message:'查询格式不正确。'}};
     try{
-      const c=input;if('courseId'in c)this.course(c.courseId);if('sessionId'in c&&c.sessionId)this.session(c.sessionId);
+      const c=input;if('courseId'in c)this.course(c.courseId);
+      if ('sessionId' in c && c.sessionId && c.type !== 'detour.list') {
+        if (c.type === 'task.list' && c.sessionId.startsWith('$detour:')) this.course(c.sessionId.slice('$detour:'.length));
+        else this.session(c.sessionId);
+      }
       let data:unknown;
       switch(c.type){
         case 'workspace.browse':{const current=await this.resolveWorkspaceDirectory(c.path,false,true);const entries=await readdir(current,{withFileTypes:true});data={path:current,parent:dirname(current)===current?null:dirname(current),directories:entries.filter(entry=>entry.isDirectory()&&!entry.name.startsWith('.')).map(entry=>entry.name).sort((a,b)=>a.localeCompare(b,'zh-CN')).slice(0,500).map(name=>({name,path:join(current,name)}))};break;}
@@ -320,8 +509,11 @@ export class TeachingBackend {
             : undefined;
           const contextUsage = c.type === 'conversation.get' ? this.runtime.contextUsage?.(c.sessionId) : undefined;
           const exercises = record ? this.exercises(record.view.id) : [];
+          const detour = record?.view.role === 'teacher'
+            ? this.detours(courseId, record.view.id).findLast(item => item.status !== 'dismissed') : undefined;
           return { ...result, data: { ...result.data, ...(knownSet ? { knownSet } : {}),
             ...(exercises.length ? { exercises } : {}),
+            ...(detour ? { detour } : {}),
             ...(nodeConcepts?.length ? { conceptIds: nodeConcepts } : {}),
             ...(contextUsage ? { contextUsage } : {}),
             ...(record?.view.role === 'teacher' && record.spec.conceptProjection ? { conceptProjection: record.spec.conceptProjection } : {}) } };
@@ -329,6 +521,7 @@ export class TeachingBackend {
         case 'editor.get':data=this.revisions.get(c.courseId,c.target)??null;break;
         case 'layout.get':data=this.store.object('layout',c.courseId)??null;break;
         case 'route.diff':{const proposal=this.revisions.get(c.courseId,'proposal'),formal=this.store.route(c.courseId),canvas=proposal?.history[proposal.cursor];const before=formal?.nodes??[],after=canvas?.nodes??[];data={formal,proposal:canvas,status:proposal?.status,revision:proposal?.revision,added:after.filter(n=>!before.some(b=>b.id===n.id)),removed:before.filter(n=>!after.some(a=>a.id===n.id)),changed:after.filter(n=>{const b=before.find(b=>b.id===n.id);return b&&(b.title!==n.title||b.goal!==n.goal||JSON.stringify(b.criteria)!==JSON.stringify(n.criteria));}),orderChanged:JSON.stringify(before.map(n=>n.id))!==JSON.stringify(after.map(n=>n.id))};break;}
+        case 'detour.list':data=this.detours(c.courseId, c.sessionId);break;
         case 'task.list':data=this.scheduler.list().filter(t=>!c.sessionId||t.sessionId===c.sessionId);break;
         case 'settings.get':data=await this.settings.view();break;
         case 'settings.models':data=await this.settings.models(c.provider);break;

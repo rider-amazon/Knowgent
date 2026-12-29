@@ -6,6 +6,7 @@ import { createAgentSession, createExtensionRuntime, ModelRuntime, SessionManage
 import type { ResourceLoader, ToolDefinition } from '@earendil-works/pi-coding-agent';
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import { Type } from 'typebox';
+import { SuggestDetourSchema } from '../domain/detour.ts';
 import { PresentExerciseSchema, type ExerciseRecord } from '../domain/exercises.ts';
 import { FINISH_PROMPT, type ReportPayload, type ReportReviewContext } from '../domain/reports.ts';
 import { PiToolBudget } from './pi-tool-budget.ts';
@@ -23,7 +24,7 @@ import type { PlanningView } from '../domain/planning.ts';
 import { fixtureDraft } from './fixture-curriculum.ts';
 
 type PiSession = Awaited<ReturnType<typeof createAgentSession>>['session'];
-type Entry = { session: PiSession; faux?: ReturnType<typeof fauxProvider>; spec: RuntimeSessionSpec; bindings?: RuntimeBindings; tools?: ToolDefinition[]; reviewTarget?: string; reviewContext?: ReportReviewContext; allowSubmit?: boolean; currentRunId?: string; exerciseCountInRun?: number };
+type Entry = { session: PiSession; faux?: ReturnType<typeof fauxProvider>; spec: RuntimeSessionSpec; bindings?: RuntimeBindings; tools?: ToolDefinition[]; reviewTarget?: string; reviewContext?: ReportReviewContext; allowSubmit?: boolean; currentRunId?: string; exerciseCountInRun?: number; detourCountInRun?: number };
 function estimateTokens(text: string): number {
   if (!text) return 0;
   let cjk = 0;
@@ -136,6 +137,7 @@ export class PiLearningRuntime implements SessionRuntime {
     if (faux) runtime.registerNativeProvider(faux.provider);
     const bindings = spec.role === 'side' ? undefined : options.bindings;
     const presentExercise = spec.role === 'teacher' ? bindings?.presentExercise?.bind(bindings) : undefined;
+    const suggestDetour = spec.role === 'teacher' ? bindings?.suggestDetour?.bind(bindings) : undefined;
     const fragileReminders = spec.role === 'teacher'
       ? (spec.conceptProjection?.knownAnchors ?? [])
           .filter((a) => a.status === 'fragile' || a.status === 'regressed')
@@ -157,7 +159,7 @@ export class PiLearningRuntime implements SessionRuntime {
    - 暂停原主线推导，**严禁继续用纯字母（如 A、x、一般维度推导）重推一遍**，也**严禁本轮调用 present_exercise** 或抛高压反问；
    - 允许先花 2~4 轮微补课，只针对这 1 个卡点，把抽象命题替换成一个具体的 2×2 或 3×2 小数字例子手算一行，讲清“够用的最小直觉”；
    - 结尾把节奏权交回给学生（如“拿这个数字例子看顺了吗？顺了我们就继续，卡在哪步直接说”），等学生明确表示顺了再推进下一步或出题。
-   【降档对照示例】
+   ${suggestDetour ? '偏航修路：小缺口先用 2~4 轮微补课。整块底层先修连续补不完，或本节点多块重度内容导致明显认知过载时，调用 suggest_route_detour 上报诊断，等待学生确认路线。\n   ' : ''}【降档对照示例】
    - 例1（暴露基础空白或说不知道）学生：“特征值是什么？”或“我线性代数不好，我不知道。”
      ❌ 错误：贴完整定义后继续用字母推 $A^TAx=0 \Rightarrow \|Ax\|^2=0 \Rightarrow$ 可逆，或顺手甩出一张题卡逼答。
      ✅ 正确：停下原推导，把抽象矩阵换成具体数字（如 $M=\begin{pmatrix}3&0\\0&2\end{pmatrix}$ 把 $(1,0)$ 拉长 3 倍，或用 $M=\begin{pmatrix}1&2\\2&4\end{pmatrix}$ 算 $Mv=0$），只讲透这 1 个直觉，结尾问“拿这个具体例子看顺了吗？顺了我们再继续”，本轮不调用 present_exercise。
@@ -286,6 +288,17 @@ ${REVIEW_RULES}
       if (blockers.length) throw new Error(blockers.join('；') + '。请先针对性回应或追问。');
       return {content:[{type:'text',text:JSON.stringify(bindings.suggestFinish!())}],details:{}};
     }});
+    if (suggestDetour) tools.push({
+      name: 'suggest_route_detour', label: '建议调整学习路线', parameters: SuggestDetourSchema, executionMode: 'sequential',
+      description: '仅当学生连续暴露整块底层先修缺失，2~4 轮微补课仍无法消化，或当前节点明显超重导致认知过载时调用。单个小概念遗忘或单步算错应直接降档微补课，严禁调用。每轮最多一次，仅上报诊断，由学生确认后方可调整路线。',
+      execute: async (_id, params) => {
+        const entry = this.sessions.get(id)!;
+        if (entry.detourCountInRun) throw new Error('本轮已上报偏航诊断。');
+        entry.detourCountInRun = 1;
+        const result = suggestDetour(params);
+        return { content: [{ type: 'text', text: JSON.stringify(result) }], details: {} };
+      },
+    });
     if (presentExercise) tools.push({
       name: 'present_exercise',
       label: '出示单点交互题卡',
@@ -328,7 +341,7 @@ ${REVIEW_RULES}
       }),
       resourceLoader, noTools: 'builtin', tools: tools.map((tool) => tool.name), customTools: tools.map(tool => ({ ...tool, executionMode: 'sequential' })),
     });
-    const ordinary=[...ordinaryTools(spec.role),...(presentExercise?['present_exercise']:[]),...(spec.role==='teacher'&&bindings?.suggestFinish?['suggest_finish']:[]),...(spec.role==='main'&&bindings?.plan?['plan_learning','propose_route']:[]),...(listFiles?['list_workspace_files']:[]),...(docs?['document_info','document_search','document_read','document_view']:[]),...(web?['web_search','web_fetch']:[]),...(readFile?['read_authorized_file']:[])];
+    const ordinary=[...ordinaryTools(spec.role),...(presentExercise?['present_exercise']:[]),...(suggestDetour?['suggest_route_detour']:[]),...(spec.role==='teacher'&&bindings?.suggestFinish?['suggest_finish']:[]),...(spec.role==='main'&&bindings?.plan?['plan_learning','propose_route']:[]),...(listFiles?['list_workspace_files']:[]),...(docs?['document_info','document_search','document_read','document_view']:[]),...(web?['web_search','web_fetch']:[]),...(readFile?['read_authorized_file']:[])];
     session.setActiveToolsByName(ordinary);
     this.activeTools.set(id,ordinary);
     this.sessions.set(id, { session, faux, spec: structuredClone(spec), bindings, tools });
@@ -357,6 +370,7 @@ ${REVIEW_RULES}
     if (options?.mode === 'review' && spec.role !== 'main') throw new Error('Only main can review');
     entry.currentRunId = options?.runId;
     entry.exerciseCountInRun = 0;
+    entry.detourCountInRun = 0;
     let unsubscribe = () => {};
     let settled = false;
     const requiredTool = options?.mode === 'finish' ? 'submit_report' : options?.mode === 'review' ? 'review_report' : undefined;
@@ -430,7 +444,17 @@ ${REVIEW_RULES}
           const input={...planning.input,...(field?{[field]:text}:{})};
           if(input.goal&&input.basis&&input.depth){const draft=fixtureDraft(input);responses.push(fauxAssistantMessage(fauxToolCall('propose_route',{title:draft.title,goal:draft.goal,depth:draft.depth,nodes:draft.nodes.map(n=>({id:n.key,title:n.title,goal:n.goal,criteria:n.criteria,...(n.referenceQuotes?{referenceQuotes:n.referenceQuotes}:{})})),edges:draft.nodes.slice(1).map((n,i)=>({from:draft.nodes[i].key,to:n.key}))}),{stopReason:'toolUse'}));}
           responses.push(fauxAssistantMessage(input.goal&&input.basis&&input.depth?'【离线规划】草案已保存，须用户明确确认。':'【离线规划】请继续说明学习目标、基础或希望达到的深度。'));faux.setResponses(responses);
-        }else faux.setResponses([
+        } else if (chatTools.includes('suggest_route_detour') && text === '[离线验收] 整块先修缺失') {
+          faux.setResponses([
+            fauxAssistantMessage(fauxToolCall('suggest_route_detour', {
+              severity: 'blocking_prerequisite', suggestedAction: 'insert_prerequisite_node',
+              missingPrerequisites: [{ name: '整数加法', whyNeeded: '理解循环变量如何逐次累加。' }],
+              rationale: '离线情景中学生连续三轮无法完成独立加法练习。',
+              studentSummary: '建议先补一节整数加法，再继续学习。',
+            }), { stopReason: 'toolUse' }),
+            fauxAssistantMessage('【离线闭环】已发送修路建议，等待后台准备草案。'),
+          ]);
+        } else faux.setResponses([
           ...(spec.role === 'teacher' ? [fauxAssistantMessage(fauxToolCall('read_current_node', {}), { stopReason: 'toolUse' })] : []),
           fauxAssistantMessage(reply),
         ]);
@@ -495,6 +519,7 @@ ${REVIEW_RULES}
     } finally {
       entry.currentRunId = undefined;
       entry.exerciseCountInRun = undefined;
+      entry.detourCountInRun = undefined;
       unsubscribe(); entry.reviewTarget = undefined; entry.reviewContext = undefined; entry.allowSubmit = false;
       session.setActiveToolsByName(this.activeTools.get(id) ?? ordinaryTools(spec.role));
     }
