@@ -33,7 +33,7 @@ async function execute(app: ApplicationApi, command: unknown): Promise<CommandOu
 function query(app: ApplicationApi, type: string, courseId: string): QueryOutput {
   const r = app.query({ type, courseId }); if (!r.ok) throw new Error(JSON.stringify(r)); return r.data;
 }
-async function fixture() {
+async function fixture(withConceptGraph = false) {
   const root = await mkdtemp(join(tmpdir(), 'teacher-policy-')); roots.push(root);
   const provider = fauxProvider({ provider: 'live-branch-policy-fixture' });
   const models = await ModelRuntime.create({ authPath: join(root, 'fixture-auth.json'), modelsPath: null, allowModelNetwork: false, refreshOnCreate: false });
@@ -41,7 +41,14 @@ async function fixture() {
   vi.mocked(configuredModel).mockResolvedValue({ runtime: models, model: provider.getModel() });
   const app = createLearningApplication(root, { model: { provider: 'offline', model: 'test' }, planner: {
     fixture: false,
-    generate: async () => ({ title: '策略测试', goal: '计算range求和', depth: '基础', nodes: [{ key: 'loop', title: '循环', goal: '计算sum(range(4))', criteria: ['计算sum(range(4))的结果为6'] }] }),
+    generate: async () => ({
+      title: '策略测试', goal: '计算range求和', depth: '基础',
+      ...(withConceptGraph ? { concepts: [{ id: 'range', name: 'range 序列', scopeNote: '用区间生成整数序列' }] } : {}),
+      nodes: [{
+        key: 'loop', title: '循环', goal: '计算sum(range(4))', criteria: ['计算sum(range(4))的结果为6'],
+        ...(withConceptGraph ? { conceptIds: ['range'] } : {}),
+      }],
+    }),
   } });
   apps.push(app);
   const created = await execute(app, { type: 'course.create', input: { goal: '循环求和', basis: '会计算', depth: '基础' } });
@@ -296,6 +303,68 @@ describe('工具预算和观察证据回归', () => {
     expect(all.some(observation => observation.text === FINISH_PROMPT)).toBe(false);
     expect(window).toEqual([all[1]]);
     expect(single).toEqual([all[0]]);
+  });
+
+  it('通过工具链提交并审查补录提案，Main 可查看现有概念并明确选择接纳', async () => {
+    const f = await fixture(true);
+    const answer = '结果为 6，因为右端点 4 不包含在内。';
+    f.provider.setResponses([fauxAssistantMessage('请解释求和结果与右端点。')]);
+    await execute(f.app, { type: 'message.send', sessionId: f.teacher, text: answer });
+    f.provider.setResponses([
+      fauxAssistantMessage(fauxToolCall('read_observations', {}), { stopReason: 'toolUse' }),
+      context => {
+        expect(getCurrentTools(context.messages).find(tool => tool.name === 'submit_report')?.description).toContain('proposedConcepts');
+        const evidence = originalEvidence(context, answer);
+        return fauxAssistantMessage(fauxToolCall('submit_report', {
+          activityCompleted: true, completionSummary: '完成循环求和', learningProcess: [],
+          criteria: [{ index: 0, assessment: 'student_answer_meets_standard', reason: '结果正确', evidence }],
+          proposedConcepts: [{
+            id: 'exclusive-bound', name: '右端点开区间', scopeNote: 'range 的 stop 不包含在内',
+            relations: [{ targetConceptId: 'range', direction: 'target_requires_new' }],
+            reason: '多个索引操作会复用该规则',
+            facts: {
+              tested: true, answeredCorrectly: true, neededScaffolding: false,
+              independentTransferPassed: false, hasResidualConfusion: false, priorConceptRegressed: false,
+            },
+            note: '解释正确，尚未做独立变式', evidence,
+          }],
+        }), { stopReason: 'toolUse' });
+      },
+      fauxAssistantMessage('等待审查。'),
+    ]);
+    await execute(f.app, { type: 'session.finish', sessionId: f.teacher });
+    const reports = query(f.app, 'report.list', f.id);
+    if (reports.kind !== 'reports') throw new Error('Expected reports');
+    const reportId = reports.reports[0].id;
+    expect(reports.reports[0].payload.proposedConcepts).toMatchObject([{ id: 'exclusive-bound', outcome: 'fragile' }]);
+    const audit = {
+      criteria: [{ index: 0, assessment: 'student_answer_meets_standard', reason: '符合原始作答' }],
+      processFaithful: true, reason: '忠实报告',
+    };
+    f.provider.setResponses([
+      fauxAssistantMessage(fauxToolCall('review_report', audit), { stopReason: 'toolUse' }),
+      fauxAssistantMessage('未完成审查。'),
+    ]);
+    expect(await f.app.execute({ type: 'report.review', sessionId: f.main, reportId })).toMatchObject({
+      ok: false, error: { message: expect.stringContaining('acceptedProposedConceptIds') },
+    });
+    f.provider.setResponses([
+      context => {
+        expect(getCurrentTools(context.messages).find(tool => tool.name === 'review_report')?.description).toContain('acceptedProposedConceptIds');
+        const messages = JSON.stringify(context.messages);
+        expect(messages).toContain('existingConcepts');
+        expect(messages).toContain('用区间生成整数序列');
+        return fauxAssistantMessage(fauxToolCall('review_report', { ...audit, acceptedProposedConceptIds: ['exclusive-bound'] }), { stopReason: 'toolUse' });
+      },
+      fauxAssistantMessage('已完成审查。'),
+    ]);
+    await execute(f.app, { type: 'report.review', sessionId: f.main, reportId });
+    expect(query(f.app, 'report.list', f.id)).toMatchObject({
+      reports: [{
+        status: 'merged', acceptedProposedConceptIds: ['exclusive-bound'],
+        payload: { conceptAssessments: [{ conceptId: 'exclusive-bound', outcome: 'fragile' }] },
+      }],
+    });
   });
 
   it('review_report 缺少 processFaithful 或给出空白理由时返回可修正的工具报错', async () => {

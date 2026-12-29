@@ -1,11 +1,65 @@
 import { randomUUID } from 'node:crypto';
 import { Check } from 'typebox/value';
-import { FINISH_PROMPT, ReportPayloadSchema, reportEvidence, stateFromReport } from '../domain/reports.ts';
+import { FINISH_PROMPT, ReportPayloadSchema, reportEvidence, stateFromReport, validateAcceptedProposedConceptIds } from '../domain/reports.ts';
 import type { ReportPayload, ReportReviewContext, TeachingReport } from '../domain/reports.ts';
 import type { LearningCoordinator, LearningStore, OriginalMessage, StoredSession } from './learning-ports.ts';
 import { describeSchemaErrors, validateCriteriaCoverage } from '../domain/validation.ts';
 import { passed } from '../domain/planning.ts';
 import { ApplicationError } from './errors.ts';
+import { deriveConceptOutcome, proposedRelationToEdge, validateConceptOrder, validateConcepts, validateProposedConcept, type ProposedConceptRecord } from '../domain/concepts.ts';
+import type { NodeDefinition, RouteView } from '../domain/types.ts';
+
+function routeWithProposedConcepts(route: RouteView, nodeId: string, proposals: readonly ProposedConceptRecord[]): RouteView {
+  const nextRoute = structuredClone(route);
+  const targetNode = nextRoute.nodes.find(node => node.id === nodeId);
+  if (!targetNode) throw new ApplicationError('CONFLICT', '补录概念所属节点已失效。');
+  (nextRoute.concepts ??= []).push(...proposals.map(({ id, name, scopeNote }) => ({ id, name, scopeNote })));
+  (targetNode.conceptIds ??= []).push(...proposals.map(({ id }) => id));
+  (nextRoute.conceptRelations ??= []).push(...proposals.flatMap(proposal =>
+    proposal.relations.map(relation => proposedRelationToEdge(proposal.id, relation))));
+  validateConcepts(nextRoute.concepts, nextRoute.conceptRelations, nextRoute.nodes.flatMap(node => node.conceptIds ?? []));
+  validateConceptOrder(nextRoute.nodes, nextRoute.conceptRelations, true);
+  return nextRoute;
+}
+
+function validateSubmittedConcepts(route: RouteView, node: NodeDefinition, payload: ReportPayload): void {
+  const defined = new Set(route.concepts?.map(concept => concept.id));
+  const inScope = new Set(route.nodes.slice(0, route.nodes.indexOf(node) + 1).flatMap(item => item.conceptIds ?? []));
+  const proposals = payload.proposedConcepts ?? [];
+  if (proposals.length) {
+    if (!defined.size) throw new Error('本课程未建立概念图，无法提交 proposedConcepts。');
+    const assessmentIds = new Set(payload.conceptAssessments?.map(concept => concept.conceptId));
+    const proposedIds = new Set<string>();
+    for (const [index, proposal] of proposals.entries()) {
+      const path = `proposedConcepts[${index}]`;
+      validateProposedConcept(proposal, index);
+      if (defined.has(proposal.id)) throw new Error(`${path}.id 与路线已有概念重复：${proposal.id}`);
+      if (proposedIds.has(proposal.id)) throw new Error(`${path}.id 与本报告其他提案重复：${proposal.id}`);
+      if (assessmentIds.has(proposal.id)) throw new Error(`${path}.id 与 conceptAssessments 的 conceptId 重复：${proposal.id}`);
+      proposedIds.add(proposal.id);
+      for (const [position, { targetConceptId, direction }] of proposal.relations.entries()) {
+        const field = `${path}.relations[${position}].targetConceptId`;
+        if (!defined.has(targetConceptId)) throw new Error(`${field} 未在路线中定义：${targetConceptId}`);
+        if (!inScope.has(targetConceptId)) throw new Error(`${field} 超出当前及前序节点范围：${targetConceptId}`);
+        if (direction === 'target_requires_new' && !node.conceptIds?.includes(targetConceptId)) {
+          throw new Error(`${field}：前序节点概念 ${targetConceptId} 不能依赖当前节点新补录概念（先修时间倒挂）。`);
+        }
+      }
+      proposal.outcome = deriveConceptOutcome(proposal.facts);
+    }
+    routeWithProposedConcepts(route, node.id, proposals);
+  }
+
+  if (!defined.size) return;
+  const seen = new Set<string>();
+  for (const [index, { conceptId }] of (payload.conceptAssessments ?? []).entries()) {
+    const path = `Invalid report payload: conceptAssessments[${index}]`;
+    if (seen.has(conceptId)) throw new Error(`${path}.conceptId 重复：${conceptId}`);
+    if (!defined.has(conceptId)) throw new Error(`${path}.conceptId 未定义：${conceptId}`);
+    if (!inScope.has(conceptId)) throw new Error(`${path}.conceptId 超出当前及前序节点范围：${conceptId}`);
+    seen.add(conceptId);
+  }
+}
 
 export class ReportCoordinator implements LearningCoordinator {
   private readonly store: LearningStore;
@@ -44,7 +98,8 @@ export class ReportCoordinator implements LearningCoordinator {
   bindings(sessionId: string) {
     return {
       submitReport: (payload: unknown) => this.submit(sessionId, payload),
-      reviewReport: (id: string, decision: 'approve' | 'reject', reason: string) => this.review(sessionId, id, decision, reason),
+      reviewReport: (id: string, decision: 'approve' | 'reject', reason: string, acceptedProposedConceptIds?: string[]) =>
+        this.review(sessionId, id, decision, reason, acceptedProposedConceptIds),
     };
   }
   reportForTeacher(sessionId: string): TeachingReport | undefined {
@@ -96,27 +151,15 @@ export class ReportCoordinator implements LearningCoordinator {
     if (session.view.role !== 'teacher' || !session.view.nodeId || session.stateRevision === undefined) throw new Error('Only teacher can submit');
     if (!Check(ReportPayloadSchema, input)) throw new Error('Invalid report payload: ' + describeSchemaErrors(ReportPayloadSchema, input));
     const payload = structuredClone(input);
-    const route = this.store.route(session.view.courseId);
-    const node = route?.nodes.find((item) => item.id === session.view.nodeId);
-    if (!node || route?.version !== session.view.routeVersion) throw new ApplicationError('CONFLICT','教学基于旧路线，不能向新路线提交报告；请保留历史并创建当前版本teacher。');
-    validateCriteriaCoverage(payload.criteria, node.criteria.length, 'Criteria coverage mismatch');
-    const defined = route.concepts?.length ? new Set(route.concepts.map(concept => concept.id)) : undefined;
-    const inScope = new Set(route.nodes.slice(0, route.nodes.indexOf(node) + 1).flatMap(item => item.conceptIds ?? []));
-    const seen = new Set<string>();
-    for (const [index, concept] of (payload.conceptAssessments ?? []).entries()) {
-      const { conceptId } = concept;
-      const path = `Invalid report payload: conceptAssessments[${index}]`;
-      if (defined) {
-        if (seen.has(conceptId)) throw new Error(`${path}.conceptId 重复：${conceptId}`);
-        if (!defined.has(conceptId)) throw new Error(`${path}.conceptId 未定义：${conceptId}`);
-        if (!inScope.has(conceptId)) throw new Error(`${path}.conceptId 超出当前及前序节点范围：${conceptId}`);
-      }
-      seen.add(conceptId);
-    }
     await this.verifyEvidence(sessionId, payload);
     return this.store.transaction(() => {
+      const route = this.store.route(session.view.courseId);
+      const node = route?.nodes.find((item) => item.id === session.view.nodeId);
+      if (!node || route?.version !== session.view.routeVersion) throw new ApplicationError('CONFLICT','教学基于旧路线，不能向新路线提交报告；请保留历史并创建当前版本teacher。');
       const existing = this.reportForTeacher(sessionId);
       if (existing) return existing;
+      validateCriteriaCoverage(payload.criteria, node.criteria.length, 'Criteria coverage mismatch');
+      validateSubmittedConcepts(route, node, payload);
       const report: TeachingReport = { id: randomUUID(), courseId: session.view.courseId, nodeId: session.view.nodeId!, teacherId: sessionId,
         routeVersion: session.view.routeVersion, stateRevision: session.stateRevision!, payload, status: 'pending', createdAt: new Date().toISOString() };
       this.store.saveReport(report);
@@ -127,16 +170,23 @@ export class ReportCoordinator implements LearningCoordinator {
     const main = this.session(mainId);
     const report = this.store.report(reportId);
     if (main.view.role !== 'main' || !report || main.view.courseId !== report.courseId) throw new Error('Review scope denied');
-    const node = (this.store.routeAtVersion?.(report.courseId,report.routeVersion) ?? this.store.route(report.courseId))?.nodes.find((item) => item.id === report.nodeId);
+    const route = this.store.routeAtVersion?.(report.courseId, report.routeVersion) ?? this.store.route(report.courseId);
+    const node = route?.nodes.find((item) => item.id === report.nodeId);
     if (!node) throw new Error('Report node missing');
-    return { report, criteria: node.criteria, ...await this.verifyEvidence(report.teacherId, report.payload) };
+    return {
+      report, criteria: node.criteria,
+      ...(route?.version === report.routeVersion && route.concepts ? { existingConcepts: route.concepts } : {}),
+      ...await this.verifyEvidence(report.teacherId, report.payload),
+    };
   }
-  private async review(mainId: string, id: string, decision: 'approve' | 'reject', reason: string): Promise<TeachingReport> {
+  private async review(mainId: string, id: string, decision: 'approve' | 'reject', reason: string, acceptedProposedConceptIds?: string[]): Promise<TeachingReport> {
     if (!['approve', 'reject'].includes(decision)) throw new ApplicationError('INVALID_INPUT', 'Invalid review decision: decision 只接受 approve 或 reject。');
     if (typeof reason !== 'string' || !reason.trim()) throw new ApplicationError('INVALID_INPUT', 'Invalid review decision: reason 不能为空白。');
     await this.reviewContext(mainId, id);
     return this.store.transaction(() => {
-      const report = this.store.report(id)!;
+      const report = this.store.report(id);
+      if (!report) throw new ApplicationError('NOT_FOUND', '报告已不存在。');
+      validateAcceptedProposedConceptIds(report.payload, acceptedProposedConceptIds);
       if (report.status !== 'pending') return report;
       const route = this.store.route(report.courseId);
       const before = this.store.states(report.courseId).find((item) => item.nodeId === report.nodeId);
@@ -146,6 +196,23 @@ export class ReportCoordinator implements LearningCoordinator {
       } else if (decision === 'reject') {
         report.status = 'rejected';
       } else {
+        validateAcceptedProposedConceptIds(report.payload, acceptedProposedConceptIds, true);
+        if (report.payload.proposedConcepts?.length) {
+          const accepted = new Set(acceptedProposedConceptIds);
+          const proposals = report.payload.proposedConcepts.filter(proposal => accepted.has(proposal.id));
+          if (proposals.length) {
+            const nextRoute = routeWithProposedConcepts(route, report.nodeId, proposals);
+            if (!this.store.saveRoute) throw new Error('当前存储不支持保存补录概念。');
+            this.store.saveRoute(nextRoute);
+            const assessments = report.payload.conceptAssessments ??= [];
+            for (const { id: conceptId, facts, note, evidence } of proposals) {
+              if (!assessments.some(assessment => assessment.conceptId === conceptId)) {
+                assessments.push({ conceptId, outcome: deriveConceptOutcome(facts), facts, note, evidence });
+              }
+            }
+          }
+          report.acceptedProposedConceptIds = proposals.map(proposal => proposal.id);
+        }
         const after = stateFromReport(before, report.payload);
         this.store.setState(report.courseId, after);
         for (const criterion of report.payload.criteria) for (const ref of criterion.evidence) {

@@ -41,6 +41,64 @@ export const ConceptAssessmentSchema = Type.Object({
 }, { additionalProperties: false });
 export type ConceptAssessment = Static<typeof ConceptAssessmentSchema>;
 
+export const ProposedConceptRelationDirectionSchema = Type.Union([
+  Type.Literal('target_requires_new'),
+  Type.Literal('new_requires_target'),
+  Type.Literal('extends_target'),
+  Type.Literal('contrasts_with_target'),
+], {
+  description: 'target_requires_new=本节已有概念依赖该新前置概念；new_requires_target=新概念依赖已有概念；extends_target=新概念延伸已有概念；contrasts_with_target=新概念与已有概念易混对比。',
+});
+export const ProposedConceptRelationSchema = Type.Object({
+  targetConceptId: Type.String({ minLength: 1, maxLength: 200, pattern: '\\S', description: '已有概念 id（仅限当前或前序节点已存在的概念，严禁指向未来节点或提案自身；target_requires_new 仅限当前节点概念）。' }),
+  direction: ProposedConceptRelationDirectionSchema,
+}, { additionalProperties: false });
+export type ProposedConceptRelation = Static<typeof ProposedConceptRelationSchema>;
+
+export const ProposedConceptSubmissionSchema = Type.Object({
+  id: Type.String({ minLength: 1, maxLength: 120, pattern: '^[a-z0-9][a-z0-9_-]*$' }),
+  name: Type.String({ minLength: 1, maxLength: 120, pattern: '\\S' }),
+  scopeNote: Type.String({ minLength: 1, maxLength: 400, pattern: '\\S' }),
+  relations: Type.Array(ProposedConceptRelationSchema, { minItems: 1, maxItems: 3 }),
+  reason: Type.String({ minLength: 1, maxLength: 400, pattern: '\\S', description: '说明为何值得纳入 Knownset 长期追踪。' }),
+  facts: Type.Object(ConceptFactsSchema.properties, {
+    additionalProperties: false,
+    description: '新补录概念必须已实际检验（tested: true），此前未在 Knownset 中记录（priorConceptRegressed: false）。',
+  }),
+  note: text,
+  evidence: Type.Array(evidence.items, { minItems: 1, maxItems: 10, description: '本会话原始学生作答引文。' }),
+}, { additionalProperties: false });
+export type ProposedConceptSubmission = Static<typeof ProposedConceptSubmissionSchema>;
+export const ProposedConceptRecordSchema = Type.Object({
+  ...ProposedConceptSubmissionSchema.properties,
+  outcome: Type.Optional(ConceptOutcomeSchema),
+}, { additionalProperties: false });
+export type ProposedConceptRecord = Static<typeof ProposedConceptRecordSchema>;
+
+export function proposedRelationToEdge(newConceptId: string, rel: ProposedConceptRelation): ConceptRelation {
+  switch (rel.direction) {
+    case 'target_requires_new': return { from: rel.targetConceptId, to: newConceptId, type: 'requires' };
+    case 'new_requires_target': return { from: newConceptId, to: rel.targetConceptId, type: 'requires' };
+    case 'extends_target': return { from: newConceptId, to: rel.targetConceptId, type: 'extends' };
+    case 'contrasts_with_target': return { from: newConceptId, to: rel.targetConceptId, type: 'contrasts' };
+  }
+}
+
+export function validateProposedConcept(proposal: ProposedConceptSubmission, index: number): void {
+  const path = `proposedConcepts[${index}] (${proposal.id})`;
+  if (!proposal.facts.tested) throw new Error(`${path}.facts.tested 必须填 true，只有实际检验过的概念才能提议补录。`);
+  if (proposal.facts.priorConceptRegressed) {
+    throw new Error(`${path}.facts.priorConceptRegressed 必须填 false，新补录概念此前未在 Knownset 中记录。`);
+  }
+  const targets = new Set<string>();
+  for (const [position, { targetConceptId }] of proposal.relations.entries()) {
+    const field = `${path}.relations[${position}].targetConceptId`;
+    if (targetConceptId === proposal.id) throw new Error(`${field} 不能指向提案自身（自环）。`);
+    if (targets.has(targetConceptId)) throw new Error(`${field} 重复指向同一个概念：${targetConceptId}`);
+    targets.add(targetConceptId);
+  }
+}
+
 export function validateConcepts(concepts: readonly ConceptDefinition[] = [], relations: readonly ConceptRelation[] = [], nodeConceptIds: readonly string[] = []): void {
   if (!Check(Type.Array(ConceptDefinitionSchema), concepts) || !Check(Type.Array(ConceptRelationSchema), relations)) {
     throw new ApplicationError('INVALID_ROUTE', '概念定义或概念关系格式无效（需包含非空 id/name/scopeNote 与合法关系类型）。');

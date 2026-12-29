@@ -15,6 +15,10 @@ export interface ConceptProjection {
 export function localConceptProjection(route: RouteView, states: NodeStateView[], reports: TeachingReport[], index: number): ConceptProjection {
   const definitions = route.concepts ?? [];
   const currentIds = new Set(route.nodes[index].conceptIds ?? []);
+  const relations = route.conceptRelations ?? [];
+  const prerequisites = relations.filter(relation => relation.type === 'requires');
+  const directPrerequisites = new Set(prerequisites.filter(relation => currentIds.has(relation.from)).map(relation => relation.to));
+  const secondHopPrerequisites = new Set(prerequisites.filter(relation => directPrerequisites.has(relation.from)).map(relation => relation.to));
   const previous = route.nodes.slice(0, index);
   reports = reports.filter(report => report.status === 'merged' && report.courseId === route.courseId && previous.some(node => node.id === report.nodeId));
   const encountered = new Set([...previous.flatMap(node => node.conceptIds ?? []), ...currentIds]);
@@ -23,8 +27,17 @@ export function localConceptProjection(route: RouteView, states: NodeStateView[]
   for (const concept of definitions) {
     const source = previous.findLast(node => node.conceptIds?.includes(concept.id));
     if (!source) continue;
-    const relations = (route.conceptRelations ?? []).filter(r => (r.from === concept.id && currentIds.has(r.to)) || (r.to === concept.id && currentIds.has(r.from)));
-    const types: ConceptProjection['knownAnchors'][number]['relation'][] = currentIds.has(concept.id) ? ['shared'] : [...new Set(relations.map(r => r.type))];
+    const types = new Set<ConceptProjection['knownAnchors'][number]['relation']>();
+    if (currentIds.has(concept.id)) {
+      types.add('shared');
+    } else {
+      for (const relation of relations) {
+        if ((relation.from === concept.id && currentIds.has(relation.to)) || (relation.to === concept.id && currentIds.has(relation.from))) {
+          types.add(relation.type);
+        }
+      }
+      if (secondHopPrerequisites.has(concept.id)) types.add('requires');
+    }
     const entry = known.find(item => item.conceptId === concept.id)!;
     const assessment = reports.slice().sort((a,b) => Date.parse(a.createdAt)-Date.parse(b.createdAt)).flatMap(r => r.payload.conceptAssessments ?? []).findLast(a => a.conceptId === concept.id && a.outcome !== 'not_tested');
     for (const relation of types) knownAnchors.push({ conceptId: concept.id, name: concept.name, status: entry.status, relation, sourceNodeId: entry.evidenceRefs.at(-1)?.nodeId ?? source.id,

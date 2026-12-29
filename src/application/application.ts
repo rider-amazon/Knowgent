@@ -94,10 +94,10 @@ export class TeachingApplication implements ApplicationApi {
           if (run) this.emit(run.requestId, id, { type: 'report.updated', runId: run.runId, report });
           return report;
         },
-        reviewReport: async (reportId: string, decision: 'approve' | 'reject', reason: string) => {
+        reviewReport: async (reportId: string, decision: 'approve' | 'reject', reason: string, acceptedProposedConceptIds?: string[]) => {
           if(this.retired.has(id))throw new Error('Session retired');
           const previous = this.learning!.reports(this.sessions.get(id)!.courseId).find((report) => report.id === reportId)?.status;
-          const report = await bindings.reviewReport(reportId, decision, reason);
+          const report = await bindings.reviewReport(reportId, decision, reason, acceptedProposedConceptIds);
           const run = this.activeRuns.get(id);
           if (run) {
             this.emit(run.requestId, id, { type: 'report.updated', runId: run.runId, report });

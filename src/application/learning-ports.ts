@@ -1,6 +1,6 @@
 import type { ConversationMessage, CourseReader, RuntimeSessionSpec, SessionView } from './contracts.ts';
 import type { EvidenceRecord, ReportPayload, ReportReviewContext, StateChange, TeachingReport } from '../domain/reports.ts';
-import type { NodeStateView, NodeStatusView } from '../domain/types.ts';
+import type { NodeStateView, NodeStatusView, RouteView } from '../domain/types.ts';
 
 // Persisted file is relative to the application data root; SDK-local references may be absolute.
 export interface RuntimeReference { sessionId: string; file: string }
@@ -20,7 +20,8 @@ export interface ApplicationPersistence {
   saveSessionSnapshot?(record: StoredSession, messages: ConversationMessage[]): void;
 }
 export interface LearningStore extends ApplicationPersistence, CourseReader {
-  routeAtVersion?(courseId:string,version:number):import('../domain/types.ts').RouteView|undefined;
+  routeAtVersion?(courseId:string,version:number):RouteView|undefined;
+  saveRoute?(route: RouteView): void;
   isSessionBlocked?(id:string,courseId?:string):boolean;
   transaction<T>(fn: () => T): T;
   setState(courseId: string, state: NodeStateView): void;
@@ -54,7 +55,7 @@ export interface RuntimeBindings {
   documents?: DocumentTools;
   web?: WebTools;
   submitReport(payload: unknown): Promise<TeachingReport>;
-  reviewReport(reportId: string, decision: 'approve' | 'reject', reason: string): Promise<TeachingReport>;
+  reviewReport(reportId: string, decision: 'approve' | 'reject', reason: string, acceptedProposedConceptIds?: string[]): Promise<TeachingReport>;
   readMainContext?(): { goal: string; depth: string; nodes: Array<{ title: string } & NodeStatusView> };
 }
 export interface RuntimeOpenOptions { reference?: RuntimeReference; bindings?: RuntimeBindings; allowEmpty?: boolean; cloneFrom?: string; readFile?: RuntimeBindings['readFile']; listFiles?: RuntimeBindings['listFiles']; documents?: DocumentTools; web?: WebTools }

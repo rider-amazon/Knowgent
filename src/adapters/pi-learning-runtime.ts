@@ -9,7 +9,7 @@ import { Type } from 'typebox';
 import { PresentExerciseSchema, type ExerciseRecord } from '../domain/exercises.ts';
 import { FINISH_PROMPT, type ReportPayload, type ReportReviewContext } from '../domain/reports.ts';
 import { PiToolBudget } from './pi-tool-budget.ts';
-import { ASSESSMENT_RULES, REVIEW_RULES, SubmissionSchema, AuditSchema, submittedReport, auditDecision, assessmentOf } from '../domain/assessment.ts';
+import { ASSESSMENT_RULES, REVIEW_RULES, SubmissionSchema, AuditSchema, submittedReport, auditDecision, assessmentOf, type Audit } from '../domain/assessment.ts';
 import type { RuntimeEvent, RuntimeSessionSpec, SessionCompactResult, SessionContextUsage, SessionRuntime, WebSourceItem } from '../application/contracts.ts';
 import type { OriginalMessage, RuntimeBindings, RuntimeOpenOptions, RuntimeReference, RuntimeSendOptions } from '../application/learning-ports.ts';
 import type { ModelSelection } from '../application/planning-ports.ts';
@@ -236,7 +236,7 @@ ${REVIEW_RULES}
         },
       },
       {
-        name: 'submit_report', label: '提交报告', description: `仅应用 finish 回合可用。提交逐项观察和原始学生引用，不直接修改学习状态。${ASSESSMENT_RULES}`, parameters: SubmissionSchema,
+        name: 'submit_report', label: '提交报告', description: `仅应用 finish 回合可用。提交逐项观察和原始学生引用，可用 proposedConcepts 提议补录本节实际检验过的遗漏核心概念。提交后由 main 审核。${ASSESSMENT_RULES}`, parameters: SubmissionSchema,
         execute: async (_callId, params) => {
           if (!bindings || !this.sessions.get(id)?.allowSubmit) throw new Error('Report submission requires an explicit finish operation');
           const payload = submittedReport(params);
@@ -257,7 +257,8 @@ ${REVIEW_RULES}
         const target = this.sessions.get(id)?.reviewContext;
         if (!target) throw new Error('No report context for audit');
         const decision = auditDecision(target.report.payload, target.criteria.length, params, true);
-        const report = await bindings.reviewReport(reportId, decision, (params as {reason:string}).reason);
+        const { reason, acceptedProposedConceptIds } = params as Audit;
+        const report = await bindings.reviewReport(reportId, decision, reason, acceptedProposedConceptIds);
         return { content: [{ type: 'text', text: JSON.stringify({ reportId: report.id, status: report.status, reason: report.reason }) }], details: {} };
       },
     }];
@@ -366,7 +367,7 @@ ${REVIEW_RULES}
       session.setActiveToolsByName(options?.mode === 'finish' ? [...ordinaryTools('teacher'), 'submit_report']
         : options?.mode === 'review' ? ['review_report']
         : skipGuard ? chatTools.filter((tool) => tool !== 'present_exercise') : chatTools);
-      await session.sendCustomMessage({ customType: 'run-context', content: JSON.stringify({ mode: options?.mode ?? 'chat', reportSubmissionAuthorized: options?.mode === 'finish', reportReviewAuthorized: options?.mode === 'review', ...(skipGuard ? { exerciseDisabledAfterSkip: true } : {}), instruction: options?.mode ? '本轮操作结果仅以实际工具返回和应用回执为准。' : skipGuard ? '普通聊天（刚跳过题卡）：本轮已禁用 present_exercise，请先用具体小例子拆清学生卡点并把节奏权交回给学生，不要逼问。' : '普通聊天：没有提交或审查授权，不得宣称报告已提交或状态已合并。' }), display: false }, { triggerTurn: false });
+      await session.sendCustomMessage({ customType: 'run-context', content: JSON.stringify({ mode: options?.mode ?? 'chat', reportSubmissionAuthorized: options?.mode === 'finish', reportReviewAuthorized: options?.mode === 'review', ...(skipGuard ? { exerciseDisabledAfterSkip: true } : {}), instruction: options?.mode === 'finish' ? '本轮为应用授权的 finish 收尾回合：请先用 read_observations 核对原始学生消息 entryId，再调用 submit_report。若本节现场补讲并经学生真实作答检验了原路线漏规划的核心概念（如缺失的关键前置），请主动通过 proposedConcepts 提议补录进 Knownset（随口过路词与未检验词勿提）。本轮结果仅以实际工具返回和应用回执为准。' : options?.mode === 'review' ? '本轮为应用授权的 review 审查回合：请核对原始学生消息与报告，若含 proposedConcepts 请结合 existingConcepts 逐条把关并填写 acceptedProposedConceptIds（全拒收填 []）。本轮结果仅以实际工具返回和应用回执为准。' : skipGuard ? '普通聊天（刚跳过题卡）：本轮已禁用 present_exercise，请先用具体小例子拆清学生卡点并把节奏权交回给学生，不要逼问。' : '普通聊天：没有提交或审查授权，不得宣称报告已提交或状态已合并。' }), display: false }, { triggerTurn: false });
       if (spec.role === 'main' && entry.bindings?.readMainContext) {
         await session.sendCustomMessage({ customType: 'current-course', content: JSON.stringify(entry.bindings.readMainContext()), display: false }, { triggerTurn: false });
       }
@@ -374,8 +375,8 @@ ${REVIEW_RULES}
       if (options?.mode === 'review') {
         entry.reviewTarget = options.context.report.id;
         entry.reviewContext = structuredClone(options.context);
-        const { report, criteria, evidence, surroundingContext } = options.context;
-        await session.sendCustomMessage({ customType: 'assigned-report', content: JSON.stringify({ observations: report.payload, criteria, evidence, surroundingContext }), display: false }, { triggerTurn: false });
+        const { report, criteria, evidence, surroundingContext, existingConcepts } = options.context;
+        await session.sendCustomMessage({ customType: 'assigned-report', content: JSON.stringify({ observations: report.payload, criteria, evidence, surroundingContext, existingConcepts }), display: false }, { triggerTurn: false });
       }
       if (faux && options?.mode === 'finish') {
         const exercise = exerciseFor(spec.node!.criteria);
@@ -409,7 +410,7 @@ ${REVIEW_RULES}
           reason: '离线固定练习按原始作答逐项复核，不以是否通过决定报告真假。',
         }));
         faux.setResponses([
-          fauxAssistantMessage(fauxToolCall('review_report', { criteria: audits,processFaithful:true, reason: '逐项复核真实作答与原报告，一致才合并；真实的失败与未检验同样可以记录。' }), { stopReason: 'toolUse' }),
+          fauxAssistantMessage(fauxToolCall('review_report', { criteria: audits, processFaithful: true, ...(report.payload.proposedConcepts?.length ? { acceptedProposedConceptIds: [] } : {}), reason: '逐项复核真实作答与原报告，一致才合并；真实的失败与未检验同样可以记录。' }), { stopReason: 'toolUse' }),
           (context) => {
             const tool = context.messages.findLast((message) => message.role === 'toolResult');
             return fauxAssistantMessage(`【离线闭环】main 审查处理结果：${tool ? messageText(tool.content) : '无结果'}`);

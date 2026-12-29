@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { ApplicationError } from '../src/application/errors.ts';
 import type { RuntimeBindings } from '../src/application/learning-ports.ts';
+import type { ProposedConceptRecord } from '../src/domain/concepts.ts';
 import { TeachingBackend } from '../src/application/backend.ts';
 import { RunScheduler, type Task } from '../src/application/run-scheduler.ts';
 import { orderedNodes, insertNode, removeNode, type Canvas } from '../src/domain/route-editor.ts';
@@ -387,11 +388,12 @@ describe('报告排审补偿、证据归档和 Agent 提案', () => {
     expect(reopened.store.report(report.id)?.status).toBe('merged');
   });
 
-  it('删除已审会话时归档只在概念评估出现的证据', async () => {
+  it('删除已审会话时归档概念评估和未接纳补录提案的独有引文', async () => {
     const { app } = await setup();
     await command(app, { type: 'session.open-main', courseId: 'demo' });
     const { session: teacher } = await command(app, { type: 'session.open-teacher', courseId: 'demo', nodeId: 'loop' });
     await send(app, teacher.id, '单独的概念证据：range 的右端点不包含在内');
+    await send(app, teacher.id, '单独的提案证据：步长控制相邻值的差');
     await send(app, teacher.id, '6');
     await command(app, { type: 'session.finish', sessionId: teacher.id });
     await app.scheduler.idle();
@@ -404,11 +406,25 @@ describe('报告排审补偿、证据归档和 Agent 提案', () => {
     const ref = { entryId: conceptEntry.id, quote: 'range 的右端点不包含在内' };
     expect(report.payload.criteria.flatMap(item => item.evidence)).not.toContainEqual(ref);
     report.payload.conceptAssessments = [{ conceptId: 'range', outcome: 'fragile', note: '解释了边界', evidence: [ref] }];
+    const proposalEntry = entries.find(entry => entry.message?.role === 'user' && JSON.stringify(entry.message.content).includes('单独的提案证据'))!;
+    const proposalRef = { entryId: proposalEntry.id, quote: '步长控制相邻值的差' };
+    const proposal: ProposedConceptRecord = {
+      id: 'step', name: '步长', scopeNote: '等差数列相邻元素间隔',
+      relations: [{ targetConceptId: 'range', direction: 'extends_target' }],
+      reason: '其他循环还会使用步长', note: '已能解释含义', evidence: [proposalRef], outcome: 'fragile',
+      facts: {
+        tested: true, answeredCorrectly: true, neededScaffolding: false,
+        independentTransferPassed: false, hasResidualConfusion: false, priorConceptRegressed: false,
+      },
+    };
+    report.payload.proposedConcepts = [proposal];
+    report.acceptedProposedConceptIds = [];
     app.store.saveReport(report);
 
     await command(app, { type: 'session.delete', sessionId: teacher.id, confirm: true });
     expect(app.store.object('report-evidence', teacher.id)).toEqual(expect.arrayContaining([
       expect.objectContaining({ entryId: ref.entryId, role: 'user', text: expect.stringContaining(ref.quote), turn: 1 }),
+      expect.objectContaining({ entryId: proposalRef.entryId, role: 'user', text: expect.stringContaining(proposalRef.quote), turn: 2 }),
     ]));
   });
 

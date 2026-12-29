@@ -1,5 +1,5 @@
 import { Type, type Static } from 'typebox';
-import { ConceptAssessmentSchema } from './concepts.ts';
+import { ConceptAssessmentSchema, ProposedConceptRecordSchema, type ConceptDefinition } from './concepts.ts';
 import type { NodeStateView } from './types.ts';
 
 export const FINISH_PROMPT = '用户请求结束本次节点教学并提交报告。';
@@ -14,6 +14,7 @@ export const ReportPayloadSchema = Type.Object({
   completionSummary: Type.Optional(Type.String({minLength:1,maxLength:4000})),
   learningProcess: Type.Optional(LearningProcessSchema),
   conceptAssessments: Type.Optional(Type.Array(ConceptAssessmentSchema)),
+  proposedConcepts: Type.Optional(Type.Array(ProposedConceptRecordSchema, { maxItems: 2 })),
   criteria: Type.Array(Type.Object({
     index: Type.Integer({ minimum: 0 }),
     outcome: Type.Union([Type.Literal('met'), Type.Literal('not_met'), Type.Literal('not_tested')]),
@@ -26,12 +27,28 @@ export const ReportPayloadSchema = Type.Object({
 }, { additionalProperties: false });
 export type ReportPayload = Static<typeof ReportPayloadSchema>;
 export function* reportEvidence(payload: ReportPayload) {
-  for (const field of ['criteria', 'learningProcess', 'conceptAssessments'] as const) {
+  for (const field of ['criteria', 'learningProcess', 'conceptAssessments', 'proposedConcepts'] as const) {
     for (const [index, item] of (payload[field] ?? []).entries()) {
       for (const [position, ref] of item.evidence.entries()) {
         yield { path: `${field}[${index}].evidence[${position}]`, ref };
       }
     }
+  }
+}
+
+export function validateAcceptedProposedConceptIds(report: ReportPayload, ids?: readonly string[], required = false): void {
+  if (ids === undefined) {
+    if (required && report.proposedConcepts?.length) {
+      throw new Error('请明确填写 acceptedProposedConceptIds，全部拒收时填 []。');
+    }
+    return;
+  }
+  const proposed = new Set(report.proposedConcepts?.map(concept => concept.id));
+  const seen = new Set<string>();
+  for (const [index, id] of ids.entries()) {
+    if (!proposed.has(id)) throw new Error(`acceptedProposedConceptIds[${index}] 不属于本报告的 proposedConcepts：${id}`);
+    if (seen.has(id)) throw new Error(`acceptedProposedConceptIds[${index}] 重复：${id}`);
+    seen.add(id);
   }
 }
 
@@ -46,6 +63,7 @@ export interface TeachingReport {
   status: 'pending' | 'merged' | 'rejected' | 'conflict';
   createdAt: string;
   reviewerId?: string;
+  acceptedProposedConceptIds?: string[];
   reason?: string;
 }
 export interface EvidenceRecord {
@@ -60,6 +78,7 @@ export interface StateChange {
 export interface ReportReviewContext {
   report: TeachingReport;
   criteria: string[];
+  existingConcepts?: ConceptDefinition[];
   evidence: Array<{ entryId: string; text: string }>;
   surroundingContext?: Array<{ entryId: string; turn?: number; teacherPrompt?: string }>;
 }
