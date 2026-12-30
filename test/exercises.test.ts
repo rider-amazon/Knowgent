@@ -37,6 +37,17 @@ describe('交互题题目与作答校验', () => {
     expect(validateExerciseSpec(input)).toEqual({ ...spec, conceptIds: ['loop'] });
   });
 
+  it('还原题干中双重转义的字面 \\n，同时保护 LaTeX 命令与代码片段', () => {
+    const spec: PresentExerciseInput = {
+      kind: 'fill_blank',
+      prompt: '设 $a=\\text{ReLU}(2x+1)$ 且 $\\nabla f \\neq 0$。\\n当 x=1 时，a = ___。\\n保留代码 `\\n` 不变。',
+      blanks: [{ id: 'a1', label: '第一行\\n第二行' }],
+    };
+    const validated = validateExerciseSpec(spec);
+    expect(validated.prompt).toBe('设 $a=\\text{ReLU}(2x+1)$ 且 $\\nabla f \\neq 0$。\n当 x=1 时，a = ___。\n保留代码 `\\n` 不变。');
+    expect(validated.blanks?.[0].label).toBe('第一行\n第二行');
+  });
+
   it('允许 4 空填空题（如 2×2 矩阵）并拒绝超上限的空位、选项、概念数与过长题干', () => {
     const fourBlanks: PresentExerciseInput = {
       kind: 'fill_blank', prompt: '写出 2×2 投影矩阵的 4 个元素。',

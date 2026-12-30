@@ -188,11 +188,22 @@ export class TeachingBackend {
         || currentRoute.version !== route.version) return { ok: true };
 
       const observation = validateSessionObservation(result);
+      const now = new Date().toISOString();
+      const steering = observation.nextTurnSteering.trim() || undefined;
+      const historyEntry = {
+        turn: turnCount,
+        action: observation.action,
+        rationale: observation.rationale,
+        ...(steering ? { steering } : {}),
+        ...(observation.recurringGaps.length ? { recurringGaps: observation.recurringGaps } : {}),
+        observedAt: now,
+      };
       const state: SessionObserverState = {
         sessionId, courseId, lastObservedTurn: turnCount,
         lastAction: observation.action, lastRationale: observation.rationale,
-        pendingSteering: observation.nextTurnSteering.trim() || undefined,
-        updatedAt: new Date().toISOString(),
+        pendingSteering: steering,
+        history: [...(previous?.history ?? []), historyEntry].slice(-10),
+        updatedAt: now,
       };
       this.store.put('observer', sessionId, courseId, state);
       if (observation.action === 'trigger_detour' && observation.detourDiagnosis && session.routeVersion === route.version

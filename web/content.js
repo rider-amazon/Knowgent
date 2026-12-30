@@ -221,11 +221,34 @@ export function conceptBadges(ids,knownSet=[],definitions=[]){
   });
   return pills.length?el('div',{class:'concept-strip','aria-label':'本节核心概念'},pills):null;
 }
-export function markdown(text){
+function unescapeProseNewlines(input){
+  if(!input||!input.includes('\\n'))return input;
+  let out='',i=0,len=input.length;
+  while(i<len){
+    const ch=input[i];
+    if((ch==='`'||ch==='~')&&input.slice(i,i+3)===ch.repeat(3)&&(i===0||input[i-1]==='\n')){
+      const fence=ch.repeat(3);
+      const end=input.indexOf(`\n${fence}`,i+3);
+      if(end!==-1){const closeEnd=input.indexOf('\n',end+4);const next=closeEnd===-1?len:closeEnd+1;out+=input.slice(i,next);i=next;continue;}
+    }
+    if(ch==='`'){
+      let ticks=1;while(input[i+ticks]==='`')ticks++;
+      const close=input.indexOf('`'.repeat(ticks),i+ticks);
+      if(close!==-1){out+=input.slice(i,close+ticks);i=close+ticks;continue;}
+    }
+    if(ch==='\\'&&input[i+1]==='n'&&(i===0||input[i-1]!=='\\')&&!/^[a-z]{2}/.test(input.slice(i+2,i+4))){
+      out+='\n';i+=2;continue;
+    }
+    out+=ch;i++;
+  }
+  return out;
+}
+export function markdown(text,options={}){
   const result=el('div',{class:'markdown'});
   try{
-    const {text:safe,formulas}=extractMath(text??'');
-    for(const t of marked.lexer(safe))result.append(...[token(t,formulas)].flat(Infinity));
+    const {text:safeRaw,formulas}=extractMath(text??'');
+    const safe=options.unescapeBreaks?unescapeProseNewlines(safeRaw):safeRaw;
+    for(const t of marked.lexer(safe,{gfm:true,breaks:true}))result.append(...[token(t,formulas)].flat(Infinity));
   }catch{result.textContent=text??'';}
   return result;
 }

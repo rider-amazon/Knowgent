@@ -1172,7 +1172,7 @@ function upsertLocalExercise(sessionId,record){
   return true;
 }
 function exercisePromptSummary(prompt){
-  return String(prompt??'').replace(/```[\s\S]*?```/g,' [代码] ').replace(/\$\$[\s\S]*?\$\$/g,' [公式] ').replace(/\$[^$\n]+\$/g,m=>m.slice(1,-1)).replace(/[#>*_`~]/g,' ').replace(/\s+/g,' ').trim().slice(0,60);
+  return String(prompt??'').replace(/(?<!\\)\\n(?![a-z]{2})/g,' ').replace(/```[\s\S]*?```/g,' [代码] ').replace(/\$\$[\s\S]*?\$\$/g,' [公式] ').replace(/\$[^$\n]+\$/g,m=>m.slice(1,-1)).replace(/[#>*_`~]/g,' ').replace(/\s+/g,' ').trim().slice(0,60);
 }
 function locateExerciseMessage(pane,runId){
   if(!pane?.messages||!runId)return false;
@@ -1283,7 +1283,7 @@ function renderExerciseDock(pane,s,list,locked){
       el('button',{type:'button',class:'exercise-head-btn icon-only',title:'收起题卡','aria-label':'收起题卡',onclick:toggleCollapse},icon('down',14))
     )
   );
-  const promptEl=el('div',{class:'exercise-prompt'},markdown(ex.prompt));
+  const promptEl=el('div',{class:'exercise-prompt'},markdown(ex.prompt,{unescapeBreaks:true}));
   const body=el('div',{class:'exercise-body'});
   const canSubmit=()=>{
     if(!interactive||!draft||draft.submitting)return false;
@@ -1336,7 +1336,7 @@ function renderExerciseDock(pane,s,list,locked){
     const inputs=[];
     for(const [idx,b] of blanks.entries()){
       const val=pending?(draft.blanks[b.id]??''):(sub?.blankAnswers?.[b.id]??'');
-      const labelEl=el('div',{class:'exercise-blank-label'},markdown(b.label));
+      const labelEl=el('div',{class:'exercise-blank-label'},markdown(b.label,{unescapeBreaks:true}));
       if(interactive){
         const inp=el('input',{
           type:'text',class:'exercise-blank-input',value:val,
@@ -1377,7 +1377,7 @@ function renderExerciseDock(pane,s,list,locked){
     for(const opt of opts){
       const on=chosenSet.has(opt.id);
       const marker=el('span',{class:`exercise-opt-key${ex.kind==='multi_choice'?' multi':''}`},opt.id);
-      const text=el('div',{class:'exercise-opt-text'},markdown(opt.text));
+      const text=el('div',{class:'exercise-opt-text'},markdown(opt.text,{unescapeBreaks:true}));
       if(interactive){
         const optBtn=el('button',{
           type:'button',class:`exercise-option${on?' selected':''}`,
@@ -1586,7 +1586,8 @@ function updateConversation(id,scrollToEnd=false){
     }else{
       const fresh=typeof prevCount==='number'&&index>=prevCount;
       const traceEl=msg.role==='assistant'&&msg.trace?messageTrace({...msg.trace,runId:msg.runId||msg.id}):null;
-      article=el('article',{class:`message ${msg.role}${fresh?' msg-enter':''}`,...(msg.runId?{'data-run-id':msg.runId}:{})},el('div',{class:'message-label'},msg.role==='user'?'你':roleText[s.role],msg.incomplete?badge('未完成','warn'):null),traceEl,markdown(msg.text),messageCopyBar(msg.text,msg.role));
+      const unescapeBreaks=msg.role==='user'&&/^(?:\[交互题作答\]|\[暂不作答\s*·\s*跳过交互题\])/.test(msg.text??'');
+      article=el('article',{class:`message ${msg.role}${fresh?' msg-enter':''}`,...(msg.runId?{'data-run-id':msg.runId}:{})},el('div',{class:'message-label'},msg.role==='user'?'你':roleText[s.role],msg.incomplete?badge('未完成','warn'):null),traceEl,markdown(msg.text,{unescapeBreaks}),messageCopyBar(msg.text,msg.role));
       pane.msgCache.set(key,{text:msg.text,incomplete:inc,traceKey:tKey,runId:msg.runId??'',el:article});
     }
     rendered.push(article);
@@ -1811,22 +1812,60 @@ function learningProcessView(report){
   return process?el('ol',{},process.map(item=>el('li',{},el('strong',{},item.topic),el('p',{},item.observation),...item.evidence.map(e=>el('blockquote',{},e.quote))))):el('div',{},el('p',{class:'muted'},'旧报告没有独立学习过程；以下保留原有判断理由与证据，不自动生成历史。'),...report.payload.criteria.map(c=>el('section',{},el('h4',{},`标准 ${c.index+1}`),el('p',{},c.reason),...c.evidence.map(e=>el('blockquote',{},e.quote)))));
 }
 async function startTeacher(courseId,nodeId){
-  const prepared=await query({type:'teacher.prepare',courseId,...(nodeId?{nodeId}:{})}),choices={},checks=[];
+  const prepared=await query({type:'teacher.prepare',courseId,...(nodeId?{nodeId}:{})}),choices={},checks=[],picks=[];
   const readField=(label,value)=>field(label,el('textarea',{readonly:true,rows:2,value:value||'未记录'}));
   const body=el('div',{class:'form-stack'},el('h3',{},'课程背景'),readField('总目标',prepared.course.goal),readField('已有基础',prepared.course.basis),readField('学习深度',prepared.course.depth),el('h3',{},'本次教学任务'),el('strong',{},prepared.node.title),readField('子目标',prepared.node.goal),el('ol',{},prepared.node.criteria.map(c=>el('li',{},c))),el('h3',{},'前序节点有效报告'),el('p',{class:'muted'},'每个节点选择一份已合并报告。完成情况默认进入上下文，学习过程仅按需读取。选择不会更改学习状态；创建后不再同步。'));
+  const errorLine=el('p',{class:'error-text teacher-create-error',role:'alert'});
   for(const previous of prepared.predecessors){
-    const section=el('section',{class:'handoff-node'},el('h4',{},previous.node.title),el('p',{class:'muted'},`当前状态：${previous.state?.status??'未开始'}${previous.state?.needsRevalidation?' · 需重新验证':''}`));
-    if(!previous.reports.length){const check=el('input',{type:'checkbox','aria-label':`确认报告空缺：${previous.node.title}`});checks.push(check);choices[previous.node.id]=null;section.append(el('p',{},'无符合条件的已合并报告。'),el('label',{},check,' 确认此节点报告空缺，继续创建'));}
-    else{
+    const statusLabel=previous.state?.status??previous.state?.progress??'未开始';
+    const section=el('section',{class:'handoff-node'},el('h4',{},previous.node.title),el('p',{class:'muted'},`当前状态：${statusLabel}${previous.state?.needsRevalidation?' · 需重新验证':''}`));
+    if(!previous.reports.length){
+      const skipped=statusLabel==='已跳过';
+      const check=el('input',{type:'checkbox',checked:skipped,'aria-label':`确认报告空缺：${previous.node.title}`});
+      check.onchange=()=>{section.classList.remove('needs-attention');errorLine.textContent='';};
+      checks.push({node:previous.node,control:check,section});
+      choices[previous.node.id]=null;
+      section.append(
+        el('p',{},skipped?'该前序节点已跳过，无已合并报告（已默认勾选允许继续）。':'无符合条件的已合并报告。'),
+        el('label',{},check,' 确认此节点报告空缺，继续创建'),
+      );
+    }else{
       const pick=el('select',{'aria-label':`有效报告：${previous.node.title}`},el('option',{value:''},'请选择一份报告'),...previous.reports.map(c=>el('option',{value:c.report.id},`路线 v${c.report.routeVersion} · ${timeLabel(c.report.createdAt)} · ${c.report.id.slice(0,8)}`))),preview=el('div',{});
       const update=()=>{choices[previous.node.id]=pick.value||null;const c=previous.reports.find(c=>c.report.id===pick.value);preview.replaceChildren();if(!c)return;preview.append(el('p',{class:'muted'},c.warning||'报告与当前节点目标、标准一致。当前学习状态以本页单独展示为准。'),el('details',{},el('summary',{},'查看节点完成情况'),el('p',{},c.report.payload.completionSummary??'旧报告没有独立完成摘要，按原始逐项结论展示。'),el('p',{},c.report.payload.activityCompleted?'教学活动已完成':'教学活动未完成'),...c.report.payload.criteria.map(item=>el('p',{},`${c.criteria[item.index]??`标准 ${item.index+1}`}：${{met:'通过',not_met:'未通过',not_tested:'未检验'}[item.outcome]}`))),el('details',{},el('summary',{},'查看学习过程'),learningProcessView(c.report)));};
-      pick.onchange=()=>{update();errorLine.textContent='';};if(previous.reports.length===1)pick.value=previous.reports[0].report.id;update();section.append(field('本次使用的有效报告',pick),preview);
-    }body.append(section);
+      pick.onchange=()=>{update();section.classList.remove('needs-attention');errorLine.textContent='';};
+      if(previous.reports.length===1)pick.value=previous.reports[0].report.id;
+      update();
+      picks.push({node:previous.node,control:pick,section});
+      section.append(field('本次使用的有效报告',pick),preview);
+    }
+    body.append(section);
   }
   if(!prepared.predecessors.length)body.append(el('p',{class:'muted'},'这是第一个节点，没有前序报告。'));
-  let creating=false;const errorLine=el('p',{class:'error-text',role:'alert'});body.append(errorLine);
-  const create=btn('确认创建教学',act(async()=>{if(creating)return;if(checks.some(c=>!c.checked)||prepared.predecessors.some(p=>p.reports.length&&!choices[p.node.id])){errorLine.textContent='请逐项选择有效报告，并确认报告空缺。';return;}creating=true;create.disabled=true;try{const {session}=await command({type:'session.open-teacher',courseId,nodeId:prepared.node.id,selection:{fingerprint:prepared.fingerprint,reports:choices}});dlg.close();openSession(session);await refreshCatalog();}catch(error){errorLine.textContent=error.message+' 若资料已变化，请关闭窗口后重新打开。';}finally{creating=false;create.disabled=false;}}),'primary');
-  const dlg=modal('创建节点教学',body,[btn('取消',()=>dlg.close()),create]);dlg.classList.add('teacher-create-dialog');
+  let creating=false;
+  const create=btn('确认创建教学',act(async()=>{
+    if(creating)return;
+    for(const item of [...checks,...picks])item.section.classList.remove('needs-attention');
+    const missingPick=picks.find(item=>!choices[item.node.id]);
+    const missingCheck=checks.find(item=>!item.control.checked);
+    const missing=missingPick??missingCheck;
+    if(missing){
+      errorLine.textContent=missingPick?`请先为「${missing.node.title}」选择有效报告。`:`请先勾选确认「${missing.node.title}」的报告空缺。`;
+      missing.section.classList.add('needs-attention');
+      missing.section.scrollIntoView({behavior:'smooth',block:'center'});
+      missing.control.focus({preventScroll:true});
+      return;
+    }
+    creating=true;create.disabled=true;errorLine.textContent='';
+    try{
+      const {session}=await command({type:'session.open-teacher',courseId,nodeId:prepared.node.id,selection:{fingerprint:prepared.fingerprint,reports:choices}});
+      dlg.close();openSession(session);await refreshCatalog();
+    }catch(error){
+      errorLine.textContent=error.message+' 若资料已变化，请关闭窗口后重新打开。';
+    }finally{
+      creating=false;create.disabled=false;
+    }
+  }),'primary');
+  const dlg=modal('创建节点教学',body,[errorLine,btn('取消',()=>dlg.close()),create]);dlg.classList.add('teacher-create-dialog');
 }
 async function authorizeFile(s,requested=''){
   const input=el('input',{value:requested,placeholder:'工作区相对路径或本机绝对路径','aria-label':'授权文件路径'});

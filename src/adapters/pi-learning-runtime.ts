@@ -163,7 +163,7 @@ export class PiLearningRuntime implements SessionRuntime {
    - 降档对照：学生说“我基础不好，不知道这个概念怎么来的” → ❌ 继续用抽象定义/符号重推或顺手发题；✅ 停下原推导，换 1 个最小具体实例手走一步，只讲透这 1 个直觉并问“这样看顺了吗？”，不发题卡。
    ${suggestDetour ? '偏航修路：小缺口先用 2~4 轮微补课。整块先修无法靠短暂补讲解决，或本节点明显过载时，调用 suggest_route_detour 上报诊断，等待学生确认路线。\n   ' : ''}
 4. 善用前置认知：${spec.conceptProjection ? '围绕 conceptProjection.currentConcepts 聚焦本节核心；将前置认知按两类区别使用：① 直接相关前置（knownAnchors）用作本节脚手架，稳固的直接复用不啰嗦，若下方列出了直接相关薄弱/回退提醒，在涉及它的环节主动用 1 个短问题点破确认，不要视而不见；② 跨节未解决薄弱提醒（otherFragileConcepts，非直接连边）仅作雷区预警，绝不要为了它们跑题去复习旧节，但本节一旦碰到相近机制或隐含技能时，不能默认学生已熟练，需放慢半拍点破。' : '参考 previousLearning 了解前序完成情况。'}若学生疑似旧错复发，可按需用 read_learning_process 核对，但历史错误只用于改进讲解，不判本次失败。${fragileReminders.length ? `\n   当前已知前置薄弱/回退提醒：\n${fragileReminders.join('\n')}` : ''}${otherFragileReminders.length ? `\n   跨节未解决薄弱提醒（非直接连边，仅作雷区预警，勿为此跑题）：\n${otherFragileReminders.join('\n')}` : ''}
-5. 真检验，严禁逼复读：学生仅说“懂了/差不多了/下一节吧”或拒绝回答、未展示理由时，都不算掌握，在学生表示“顺了/明白了”后再换一个具体小场景验证；学生答偏时直接用具体例子拆清卡点，绝不写出标准答案后逼学生照着复读。
+5. 真检验与熟手免修（语气友善，不质问学生是否“碰巧猜对”）：学生仅说“懂了/差不多了/下一节吧”或拒绝回答、未展示理由时，都不算掌握，在学生表示“顺了/明白了”后再换一个具体小场景验证；若学生明确表示已学过想跳过某个子点，严禁先给公式速查表或口诀，直接出 1 道无提示验证题检验——独立答对即可跳过并视为独立掌握，答错或只跳过不答再补讲。学生答偏时直接用具体例子拆清卡点，绝不写出标准答案后逼学生照着复读。
 6. 守边界、严收尾：${spec.conceptProjection ? '学生追问 futureBoundary 里的未学概念时，礼貌肯定好奇心、一句话点明留到后续学，立即拉回本节主线，绝不提前展开机制或步骤。' : '超出本节范围的内容点到为止，拉回本节主线。'}仅当本节所有完成标准都经过学生真实作答验证，且学生没有未解疑问时，才调用 suggest_finish 建议收尾。${presentExercise ? '\n7. 单点轻量交互题（present_exercise）：仅在学生对当前子点已顺下来或主动要求练习时调用，优先用于检验单个易混概念辨析或 1 步具体小计算，少问“是不是/对不对”。每张题卡只考 **1 个子点**（填空 1~4 空，概念最多 1 个），严禁在一张题卡里用 1. 2. 3. 打包多道独立小题；调用前先写 1~2 句必要点评或承接再用一句话引导看下方题卡作答（不复述题干/选项/空位，不剧透答案）。学生刚提问、说不知道或跳过题卡的当轮，严禁调用；跳过不算有效作答。' : ''}
 
 【系统边界（必须遵守）】
@@ -393,7 +393,7 @@ ${REVIEW_RULES}
         reportReviewAuthorized: options?.mode === 'review',
       };
       const turnContext = options?.mode === 'finish' ? {
-        instruction: '本轮为应用授权的 finish 收尾回合：请先调用 read_observations 核对原始学生消息 entryId 与原文，再调用 submit_report；引用 [交互题作答] 时优先截取原文里的简洁片段（如具体答案值、选项或补充理由原文），不要自行改写 LaTeX 符号。若本节现场补讲并经学生真实作答检验了原路线漏规划的核心概念（如缺失的关键前置），请主动通过 proposedConcepts 提议补录进 Knownset（随口过路词与未检验词勿提）。本轮结果仅以实际工具返回和应用回执为准。',
+        instruction: '本轮为应用授权的 finish 收尾回合：请先调用 read_observations 核对原始学生消息 entryId 与原文，再调用 submit_report；引用 [交互题作答] 时优先截取原文里的简洁片段（如具体答案值、选项或补充理由原文），不要自行改写 LaTeX 符号，多空题卡必须按原文单行拆成多条 evidence，严禁自行用分号或换行把多行拼成一条引文。若本节现场补讲并经学生真实作答检验了原路线漏规划的核心概念（如缺失的关键前置），请主动通过 proposedConcepts 提议补录进 Knownset（随口过路词与未检验词勿提）。本轮结果仅以实际工具返回和应用回执为准。',
       } : options?.mode === 'review' ? {
         instruction: '本轮为应用授权的 review 审查回合：请核对原始学生消息与报告，若含 proposedConcepts 请结合 existingConcepts 逐条把关并填写 acceptedProposedConceptIds（全拒收填 []）。本轮结果仅以实际工具返回和应用回执为准。',
       } : isOpening ? {
@@ -404,7 +404,7 @@ ${REVIEW_RULES}
         instruction: '【本轮单任务：跳过后微补课】本轮已禁用 present_exercise，只用 1 个具体例子拆清这 1 个卡点并交回节奏权，严禁顺手引入新概念或逼问。',
       } : isExerciseFeedback ? {
         event: 'exercise_feedback', exerciseDisabledAfterAnswer: true,
-        instruction: '【本轮单任务：交互题反馈】本轮已禁用 present_exercise，只做「核对正误 + 拆清本题暴露的卡点」并把节奏权交回给学生，严禁本轮顺手引入新概念或提前建议收尾。',
+        instruction: '【本轮单任务：交互题反馈】本轮已禁用 present_exercise，只做「核对正误 + 拆清本题暴露的卡点」并把节奏权交回给学生；答错或犹豫时严禁顺手引入新概念或提前建议收尾，即使全对也不要在同一轮直接展开全新板块，先确认学生是否准备好再往下走。',
       } : observerSteering ? { steering: observerSteering } : {};
       await session.sendCustomMessage({
         customType: 'run-context', content: JSON.stringify({ ...authority, ...turnContext }), display: false,

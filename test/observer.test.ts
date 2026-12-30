@@ -243,7 +243,10 @@ describe('TeachingBackend 后台观察', () => {
 
     release();
     await app.scheduler.idle();
-    expect(observerState()).toMatchObject({ lastObservedTurn: 5, lastAction: 'steer_only', pendingSteering: steering });
+    expect(observerState()).toMatchObject({
+      lastObservedTurn: 5, lastAction: 'steer_only', pendingSteering: steering,
+      history: [expect.objectContaining({ turn: 5, action: 'steer_only', steering, rationale: quiet.rationale })],
+    });
     await chat(EXERCISE_ANSWER_PREFIX + '证词来源', {
       ...authority, event: 'exercise_feedback', exerciseDisabledAfterAnswer: true,
       instruction: expect.stringContaining('【本轮单任务：交互题反馈】'),
@@ -279,6 +282,10 @@ describe('TeachingBackend 后台观察', () => {
     expect(runner).toHaveBeenCalledTimes(2);
     expect(detours()).toMatchObject([{ id: detour.id, status: 'dismissed' }]);
     expect(observerState()?.lastObservedTurn).toBe(10);
+    expect(observerState()?.history).toMatchObject([
+      { turn: 5, action: 'trigger_detour', rationale: quiet.rationale },
+      { turn: 10, action: 'trigger_detour', rationale: quiet.rationale },
+    ]);
     data(await app.execute({ type: 'teaching.delete', courseId, confirm: true }));
     expect(observerState()).toBeUndefined();
     expect(observerTasks()).toEqual([]);

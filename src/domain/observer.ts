@@ -31,6 +31,15 @@ export function validateSessionObservation(input: unknown): SessionObservation {
   return input.action === 'none' ? { ...input, nextTurnSteering: '' } : input;
 }
 
+export interface SessionObservationHistoryEntry {
+  turn: number;
+  action: SessionObservation['action'];
+  rationale: string;
+  steering?: string;
+  recurringGaps?: string[];
+  observedAt: string;
+}
+
 export interface SessionObserverState {
   sessionId: string;
   courseId: string;
@@ -38,6 +47,7 @@ export interface SessionObserverState {
   pendingSteering?: string;
   lastAction?: SessionObservation['action'];
   lastRationale?: string;
+  history?: SessionObservationHistoryEntry[];
   updatedAt: string;
 }
 

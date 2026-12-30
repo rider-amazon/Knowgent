@@ -57,6 +57,65 @@ function assertUniqueIds(items: Array<{ id: string }>, label: string): void {
   }
 }
 
+function unescapeExerciseNewlines(input: string): string {
+  if (!input.includes('\\n')) return input;
+  let out = '', i = 0;
+  const len = input.length;
+  while (i < len) {
+    const ch = input[i];
+    if ((ch === '`' || ch === '~') && input.slice(i, i + 3) === ch.repeat(3) && (i === 0 || input[i - 1] === '\n')) {
+      const fence = ch.repeat(3);
+      const end = input.indexOf(`\n${fence}`, i + 3);
+      if (end !== -1) {
+        const closeEnd = input.indexOf('\n', end + 4);
+        const next = closeEnd === -1 ? len : closeEnd + 1;
+        out += input.slice(i, next);
+        i = next;
+        continue;
+      }
+    }
+    if (ch === '`') {
+      let ticks = 1;
+      while (input[i + ticks] === '`') ticks++;
+      const close = input.indexOf('`'.repeat(ticks), i + ticks);
+      if (close !== -1) {
+        out += input.slice(i, close + ticks);
+        i = close + ticks;
+        continue;
+      }
+    }
+    if (ch === '$' && input[i + 1] === '$' && (i === 0 || input[i - 1] !== '\\')) {
+      let close = i + 2;
+      while ((close = input.indexOf('$$', close)) !== -1 && input[close - 1] === '\\') close += 2;
+      if (close !== -1) {
+        out += input.slice(i, close + 2);
+        i = close + 2;
+        continue;
+      }
+    }
+    if (ch === '$' && (i === 0 || input[i - 1] !== '\\') && input[i + 1] && input[i + 1] !== '$' && !/\s/.test(input[i + 1])) {
+      let close = i + 1;
+      while (close < len && input[close] !== '\n') {
+        if (input[close] === '$' && input[close - 1] !== '\\' && input[close + 1] !== '$' && !/\s/.test(input[close - 1])) break;
+        close++;
+      }
+      if (close < len && input[close] === '$') {
+        out += input.slice(i, close + 1);
+        i = close + 1;
+        continue;
+      }
+    }
+    if (ch === '\\' && input[i + 1] === 'n' && (i === 0 || input[i - 1] !== '\\') && !/^[a-z]{2}/.test(input.slice(i + 2, i + 4))) {
+      out += '\n';
+      i += 2;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
 export function validateExerciseSpec(input: unknown): PresentExerciseInput {
   if (!Check(PresentExerciseSchema, input)) {
     throw new ApplicationError('INVALID_INPUT', '交互题格式不正确：' + describeSchemaErrors(PresentExerciseSchema, input));
@@ -75,7 +134,13 @@ export function validateExerciseSpec(input: unknown): PresentExerciseInput {
     assertUniqueIds(options, '选择题的选项');
   }
 
-  return { ...input, ...(conceptIds ? { conceptIds: [...new Set(conceptIds)] } : {}) };
+  return {
+    ...input,
+    prompt: unescapeExerciseNewlines(input.prompt),
+    ...(options ? { options: options.map(opt => ({ ...opt, text: unescapeExerciseNewlines(opt.text) })) } : {}),
+    ...(blanks ? { blanks: blanks.map(blank => ({ ...blank, label: unescapeExerciseNewlines(blank.label) })) } : {}),
+    ...(conceptIds ? { conceptIds: [...new Set(conceptIds)] } : {}),
+  };
 }
 
 export function validateExerciseSubmission(record: ExerciseRecord, input: Omit<ExerciseSubmission, 'submittedAt'>): ExerciseSubmission {

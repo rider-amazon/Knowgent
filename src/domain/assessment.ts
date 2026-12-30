@@ -93,7 +93,7 @@ export const ASSESSMENT_RULES = `逐项判定顺序：
 3. 多项标准逐项检查，不能从其他项目、教师答案或学生自信推定掌握。引文必须来自本会话原始学生消息，不能伪造。
 4. 新报告必须提供 completionSummary 与 learningProcess 两部分：前者仅节点完成情况，后者按发生顺序记录学生理解、错误、教师提示和纠正／复测，区分独立答对与提示后答对。过程观察引用本会话原始学生消息，不编造；没有观察则写空数组。历史学习错误不能直接判本次失败，只依据本次作答。
 5. 若课程有概念图（上下文包含 conceptProjection），必须在 conceptAssessments 中逐个记录本节核心概念和本节实际检验过的前置概念。核心概念未检验时填 tested: false，允许空引文；已检验时至少提供一条真实学生作答引文。
-6. 如实填写 facts 的六个布尔值：tested、answeredCorrectly、neededScaffolding、independentTransferPassed、hasResidualConfusion、priorConceptRegressed。靠提示或对照刚给的表格才答对，填 neededScaffolding: true。没独立答对脱离提示和对照表的新变体或迁移题，或没给出正确机制依据，填 independentTransferPassed: false。收尾仍对基础机制或写法发问，填 hasResidualConfusion: true。前置概念出现明显遗忘或根本性误用，填 priorConceptRegressed: true；本节新学概念填 false。
+6. 如实填写 facts 的六个布尔值：tested、answeredCorrectly、neededScaffolding、independentTransferPassed、hasResidualConfusion、priorConceptRegressed。靠提示或对照刚给的表格才答对，填 neededScaffolding: true。没独立答对脱离提示和对照表的新变体或迁移题，或没给出正确机制依据，填 independentTransferPassed: false；但若学生此前已在无提示下独立答对新变体或免修验证题，即使教师后续补充了总结表或复测，仍按已有独立作答如实判定。收尾仍对基础机制或写法发问，填 hasResidualConfusion: true。前置概念出现明显遗忘或根本性误用，填 priorConceptRegressed: true；本节新学概念填 false。
 7. 概念掌握度（solid / fragile / regressed）由系统根据 facts 计算。fragile 不阻止节点按完成标准过关并解锁下一节，如实记录可供下一节精准复盘。
 8. 课程已有概念图且确实补讲并检验了路线漏掉的核心概念时，可用 proposedConcepts 提议补录，最多 2 条。只提议值得长期追踪的概念，给出新 ID、范围、理由及真实学生作答引文，填 tested: true 和 priorConceptRegressed: false。每条关联 1 至 3 个当前或前序节点的已有概念，不重复目标。用 target_requires_new 时，已有目标须首次出现于当前节点。
 例：独立解释并算出正确值→meets；给出错误值或错误解释→below；拒绝做题、只说已懂→no_student_answer。`;
